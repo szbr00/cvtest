@@ -184,6 +184,32 @@ if [[ "${RUN_NEXTEST:-1}" == "1" ]]; then
   fi
 fi
 
+# Performance campaign. It is report only: the fragment is copied into
+# run.json for the report, but neither its exit code nor a failed row changes
+# the lane verdict. The benchmark deploys its own cluster, so a kept cluster
+# from the suite pass is left alone.
+if [[ "${RUN_PERF:-0}" == "1" && "${KEEP_CLUSTER:-0}" != "1" ]]; then
+  perf_dir="$RUNS_DIR/$RUN_ID/perf"
+  mkdir -p "$perf_dir"
+  set +e
+  timeout --signal=TERM --kill-after=30s "${PERF_TIMEOUT:-3600}" \
+    python3 /cvtest/lanes/profile_runner.py \
+      --profile perf-benchmark \
+      --repo /workspace \
+      --cvtest /cvtest \
+      --out-dir "$perf_dir" \
+      --report-only
+  perf_rc=$?
+  set -e
+  echo "main lane: perf exit $perf_rc"
+  if [[ -f "$perf_dir/profile.json" && -f "$RUNS_DIR/$RUN_ID/run.json" ]]; then
+    python3 /cvtest/lanes/perf_merge.py \
+      --profile-json "$perf_dir/profile.json" \
+      --run-json "$RUNS_DIR/$RUN_ID/run.json" \
+      --perf-dir "$perf_dir" || true
+  fi
+fi
+
 # cvdeploy runs as root, so the host wrapper could not archive build evidence
 # into the run dir. Hand the evidence tree back to the invoking user.
 if [[ -n "${HOST_UID:-}" ]]; then

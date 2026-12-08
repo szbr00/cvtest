@@ -141,6 +141,8 @@ def load_config(env=None):
         "rustup_toolchains_dir": rustup_toolchains_dir,
         "profile_debug": env.get("PROFILE_DEBUG", "line-tables-only").strip(),
         "run_tests": _env_bool(env, "RUN_NEXTEST", True),
+        "run_perf": _env_bool(env, "RUN_PERF", False),
+        "perf_timeout": _env_int(env, "PERF_TIMEOUT", 3600),
         "nextest_profile": env.get("NEXTEST_PROFILE", "ci-no-ufs").strip() or "ci-no-ufs",
         "nextest_features": env.get("NEXTEST_FEATURES", "curvine-server/fault-injection").strip(),
         "nextest_timeout": _env_int(env, "NEXTEST_TIMEOUT", 7200),
@@ -298,6 +300,11 @@ def nextest_budget(cfg):
                max(600, int(cfg["lane_timeout"]) - NEXTEST_MARGIN))
 
 
+def perf_enabled(cfg):
+    """The perf cluster would collide with a kept lane cluster on fixed ports."""
+    return bool(cfg.get("run_perf")) and not cfg.get("keep_cluster")
+
+
 def suite_budget(cfg, started):
     """Container timeout for one suite, in seconds.
 
@@ -324,11 +331,13 @@ def make_run_root(runs_dir, instance):
 
 
 def container_command(cfg, run_root, head, version, name, lanes_dir, suite):
+    run_perf = perf_enabled(cfg)
+    timeout = int(cfg["lane_timeout"]) + (cfg["perf_timeout"] if run_perf else 0)
     cmd = [
         "timeout",
         "--signal=TERM",
         "--kill-after=30s",
-        str(cfg["lane_timeout"]),
+        str(timeout),
         "docker",
         "run",
         "--name",
@@ -398,6 +407,12 @@ def container_command(cfg, run_root, head, version, name, lanes_dir, suite):
             "KEEP_CLUSTER=%d" % (1 if cfg["keep_cluster"] else 0),
             "-e",
             "RUN_NEXTEST=%d" % (1 if cfg["run_tests"] else 0),
+            "-e",
+            "RUN_PERF=%d" % (1 if run_perf else 0),
+            "-e",
+            "PERF_TIMEOUT=%d" % cfg["perf_timeout"],
+            "-e",
+            "IMAGE=%s" % cfg["image"],
         ]
     )
     if cfg["run_tests"]:
@@ -529,6 +544,23 @@ def annotate_lane(run_json, host_run_id):
     _atomic_write(run_json, data)
 
 
+def annotate_expected_suites(run_json, suites):
+    """The LTP part of the night's plan powers the report's Suites remaining.
+
+    The historical LTP block counted planned runtest suites, so only ltp: ids
+    belong here; a nextest pass is not an outstanding LTP suite.
+    """
+    expected = [suite for suite in suites if suite.startswith("ltp:")]
+    if not expected:
+        return
+    with open(run_json, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if data.get("suites_expected") == expected:
+        return
+    data["suites_expected"] = expected
+    _atomic_write(run_json, data)
+
+
 def check_host(cfg, dry_run):
     for name in ("git", "python3"):
         if not shutil.which(name):
@@ -607,6 +639,7 @@ def run_suite(cfg, head, version, toolchain, suite, dry_run):
         print("lane: %s (log: %s)" % (message, log_path), file=sys.stderr)
         return 2
     annotate_lane(run_json, os.path.basename(run_root))
+    annotate_expected_suites(run_json, cfg["suites"])
     archive_build_evidence(run_json, build_log, build_version)
     with open(run_json, "r", encoding="utf-8") as handle:
         result = json.load(handle)
@@ -633,8 +666,11 @@ def main(argv=None):
         for index, suite in enumerate(cfg["suites"]):
             suite_cfg = dict(cfg)
             # The cargo nextest pass rebuilds the whole workspace and is not
-            # tied to a suite, so it runs with the first profile only.
+            # tied to a suite, so it runs with the first profile only. The
+            # performance campaign is one more night-level measurement and
+            # lands in that same first run.
             suite_cfg["run_tests"] = cfg["run_tests"] and index == 0
+            suite_cfg["run_perf"] = cfg["run_perf"] and index == 0
             suite_cfg["lane_timeout"] = suite_budget(cfg, started)
             codes.append(run_suite(suite_cfg, head, version, toolchain, suite, args.dry_run))
         return max(codes)

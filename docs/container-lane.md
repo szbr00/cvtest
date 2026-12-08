@@ -2,10 +2,10 @@
 
 One nightly run = one privileged container. Inside it: `cargo nextest` source
 tests, a scoped `make build ARGS='-p core -p fuse'`, a `build_dir` deploy with
-FUSE, one cvtest suite (`ltp:posix-cv-smoke` by default), teardown, then one
-`run.json` aggregating every part. The workflow lives at
-`.github/workflows/container-nightly.yml`; the lane code is
-`lanes/main_lane.py` (host half) plus `lanes/main_lane_container.sh`
+FUSE, one cvtest suite (`ltp:posix-cv-smoke` by default), teardown, an optional
+report-only metadata/FIO benchmark, then one `run.json` aggregating every part.
+The workflow lives at `.github/workflows/container-nightly.yml`; the lane code
+is `lanes/main_lane.py` (host half) plus `lanes/main_lane_container.sh`
 (container half).
 
 ## Trigger
@@ -23,6 +23,7 @@ Dispatch inputs:
 | `image` | empty | Tests image pinned by digest. Empty uses `DEFAULT_IMAGE` from the workflow env |
 | `build_image` | `false` | Build `curvine-tests/Dockerfile` from this checkout with buildx (GHA cache) and use the local image id |
 | `run_nextest` | `true` | Run the `cargo nextest` source suite after teardown |
+| `run_perf` | `true` | Run the `perf-benchmark` metadata and FIO profile after the suites. Report only; it never changes the lane verdict |
 | `suite` | `ltp:posix-cv-smoke` | One `tool:name` suite passed to `cvtest run` |
 | `publish` | `false` | Dispatch the sanitized public report to `CurvineIO/test-reports` |
 
@@ -69,7 +70,9 @@ Rocky 9 base image and compiles LTP.
   workflow) plus `CARGO_INCREMENTAL=0`. The workflow frees ~20 GB before the
   run. Do not cache `target/`: a debug target is ~90 GB and will not fit a
   runner.
-- Time: `timeout-minutes: 300`, lane timeout 10800 s, nextest timeout 7200 s.
+- Time: `timeout-minutes: 360`, lane timeout 10800 s, nextest timeout 7200 s,
+  perf timeout 3600 s. Perf runs in the first suite container and the host
+  extends that container's outer timeout by `PERF_TIMEOUT`.
 
 ## Caches
 
@@ -96,6 +99,7 @@ runs/<timestamp>-gha-main/
   logs/                     # deploy logs, build.log, build-version
   suites/ltp_posix-cv-smoke/{result.json,run.log}
   suites/nextest_ci-no-ufs/{result.json,run.log,junit.xml,test_summary.json,known_failures.json}
+  perf/{profile.json,perf-metadata.json,perf-fio.json,perf-metadata.log,perf-fio.log,build.log,deploy.log,run.log}
   cluster.json              # when the deploy ran
 runs/public-report.md       # sanitized public report, generated on every run
 runs/public-report.json     # date, slug, filename, verdict, bytes
@@ -141,6 +145,43 @@ manual dispatch sets `publish: true`. See
   and `#` comments are ignored. A missing baseline file is an empty baseline,
   not an error.
 
+## Performance and planned suites
+
+The performance tables in the historical report came from the
+`perf-benchmark` full-chain profile: `lanes/profiles/perf_runner.py` runs
+`curvine-cli bench --workload metadata` and `build/dist/tests/fio-bench.py` and
+writes a `performance` fragment into `profile.json`. The container lane now
+runs the same profile after the suites and `lanes/perf_merge.py` copies that
+block into the lane's `run.json` (with evidence paths made relative to the run
+directory). `PERF_TIMEOUT` (3600 s by default) bounds it; `RUN_PERF=0` turns it
+off. The merge never touches `status`, counts, failure groups or the exit code,
+and it forces `gate_mode: report_only`, so a failed or slow benchmark cannot
+turn a green lane red. `KEEP_CLUSTER=1` skips perf because both clusters use the
+same fixed ports.
+
+`suites_expected` carries the LTP part of the lane's `SUITES` plan, which is
+what the report's `Suites remaining` line counted in the historical report. It
+is written by the host into every run document, so the aggregate still knows
+the whole plan when one suite never produced a run.
+
+## Failure analysis
+
+`lanes/attribute_failures.py` runs after the root-owned evidence is handed back
+and before the report is rendered. It reads `suites[].failed_cases` (and, for
+older runs, `test_summary.json`, `known_failures.json` and the per-test logs),
+redacts paths, URLs, hashes and hosts, and asks an OpenAI-compatible model for
+`failure_groups[]`: class, layer, confidence, root cause, recommendation, issue
+and the cases that share it. This is the detail the public report's
+`### Failure analysis`, `### Failed case summary` and issue sections render.
+
+The step is optional and additive: it never changes `status`, `counts` or
+`failure_attribution`, and any missing credential, endpoint, timeout or unusable
+reply leaves the lane's own groups untouched. The workflow sets `models: read`
+and passes `github.token`; the default backend is GitHub Models. To use another
+OpenAI-compatible endpoint set `ATTRIBUTION_API_KEY` (secret) plus
+`ATTRIBUTION_BASE_URL`/`ATTRIBUTION_MODEL` (repository variables). Run it by
+hand with `python3 lanes/attribute_failures.py runs`.
+
 ## Running the same lane outside Actions
 
 The lane only needs docker, git, python3 and the checkout. On a workstation
@@ -161,7 +202,7 @@ python3 lanes/main_lane.py            # --dry-run prints the docker command
 workstation benefits without a cache action. Other knobs: `FETCH`, `UPDATE`,
 `PULL_IMAGE`, `KEEP_CLUSTER`, `SUITES`, `LANE_TIMEOUT`, `CARGO_BUILD_JOBS`,
 `PROFILE_DEBUG`, `NEXTEST_PROFILE`, `NEXTEST_FEATURES`, `NEXTEST_TIMEOUT`,
-`KNOWN_FAILURES`, `INSTANCE_ID`.
+`RUN_PERF`, `PERF_TIMEOUT`, `KNOWN_FAILURES`, `INSTANCE_ID`.
 
 ## Several suites in one night
 
@@ -175,13 +216,16 @@ python3 tools/aggregate_runs.py runs --out runs/aggregate.json
 ```
 
 The lane exit code is the worst of the suites, so a single failing profile
-reddens the job. `LANE_TIMEOUT` bounds the whole night: every container gets an
-equal share, reduced by the time already spent, and never less than
-`MIN_SUITE_TIMEOUT` (1800s). `NEXTEST_TIMEOUT` is clamped to the running
-container's share minus `NEXTEST_MARGIN` (900s) so nextest reports its own
-result instead of being killed mid-run. `RUN_NEXTEST=1` is honoured for the
+reddens the job. `LANE_TIMEOUT` bounds the suite containers: every container
+gets an equal share, reduced by the time already spent, and never less than
+`MIN_SUITE_TIMEOUT` (1800s). A report-only perf pass in the first container gets
+its own `PERF_TIMEOUT` on top of that share. `NEXTEST_TIMEOUT` is clamped to the
+running container's share minus `NEXTEST_MARGIN` (900s) so nextest reports its
+own result instead of being killed mid-run. `RUN_NEXTEST=1` is honoured for the
 first suite only, because cargo nextest rebuilds the workspace and is not tied
-to a suite.
+to a suite. `RUN_PERF=1` is also honoured for the first suite only: the
+performance campaign is a night-level measurement, and its report-only block is
+copied into that first run document.
 
 `tools/aggregate_runs.py` turns those run directories into one run-shaped
 document with a `profiles` table, which is what

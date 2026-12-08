@@ -131,6 +131,8 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(cfg["cargo_jobs"], 4)
         self.assertEqual(cfg["lane_timeout"], 10800)
         self.assertTrue(cfg["run_tests"])
+        self.assertFalse(cfg["run_perf"])
+        self.assertEqual(cfg["perf_timeout"], 3600)
         self.assertEqual(cfg["nextest_profile"], "ci-no-ufs")
         self.assertEqual(cfg["nextest_features"], "curvine-server/fault-injection")
         self.assertEqual(cfg["nextest_timeout"], 7200)
@@ -155,6 +157,17 @@ class ConfigTest(unittest.TestCase):
     def test_nextest_can_be_disabled(self):
         cfg = main_lane.load_config(self._env(RUN_NEXTEST="0"))
         self.assertFalse(cfg["run_tests"])
+
+    def test_perf_is_opt_in_and_bounded(self):
+        cfg = main_lane.load_config(self._env(RUN_PERF="1", PERF_TIMEOUT="1200"))
+        self.assertTrue(cfg["run_perf"])
+        self.assertEqual(cfg["perf_timeout"], 1200)
+        with self.assertRaises(main_lane.LaneError):
+            main_lane.load_config(self._env(PERF_TIMEOUT="soon"))
+
+    def test_a_kept_cluster_disables_perf(self):
+        cfg = main_lane.load_config(self._env(RUN_PERF="1", KEEP_CLUSTER="1"))
+        self.assertFalse(main_lane.perf_enabled(cfg))
 
     def test_timeout_override(self):
         cfg = main_lane.load_config(self._env(LANE_TIMEOUT="120"))
@@ -257,6 +270,8 @@ class ManifestTest(unittest.TestCase):
             "base_dir": "/repo",
             "known_failures": "/repo/config/known-failures.txt",
             "run_tests": True,
+            "run_perf": False,
+            "perf_timeout": 3600,
             "nextest_profile": "ci-no-ufs",
             "nextest_features": "curvine-server/fault-injection",
             "nextest_timeout": 7200,
@@ -308,6 +323,9 @@ class ManifestTest(unittest.TestCase):
         self.assertNotIn("/automation:/automation:ro", joined)
         self.assertIn("/repo/config/known-failures.txt:/known-failures:ro", joined)
         self.assertIn("RUN_NEXTEST=1", joined)
+        self.assertIn("RUN_PERF=0", joined)
+        self.assertIn("PERF_TIMEOUT=3600", joined)
+        self.assertIn("IMAGE=curvine/curvine-tests@sha256:", joined)
         self.assertIn("RUN_ID=20261207_000000-p1-main", joined)
         self.assertIn("LANE_NAME=main-lane", joined)
         self.assertIn("NEXTEST_PROFILE=ci-no-ufs", joined)
@@ -366,6 +384,51 @@ class ManifestTest(unittest.TestCase):
         self.assertNotIn("KNOWN_FAILURES=", joined)
         self.assertNotIn("known-failures.txt:/known-failures", joined)
         self.assertIn("curvine-main-lane-cargo:/root/.cargo/registry", joined)
+
+    def test_perf_extends_the_container_budget(self):
+        cfg = dict(
+            self.cfg,
+            repo="/src",
+            cvtest="/checkout",
+            lane_timeout=60,
+            run_perf=True,
+            perf_timeout=120,
+        )
+        cmd = main_lane.container_command(
+            cfg,
+            "/runs/20261207_000000-p1-main",
+            "a" * 40,
+            "main-deadbee",
+            "lane-name",
+            "/lane",
+            "ltp:posix-cv-smoke",
+        )
+        joined = " ".join(cmd)
+        self.assertEqual(cmd[3], "180")
+        self.assertIn("RUN_PERF=1", joined)
+        self.assertIn("PERF_TIMEOUT=120", joined)
+
+    def test_kept_cluster_skips_perf(self):
+        cfg = dict(
+            self.cfg,
+            repo="/src",
+            cvtest="/checkout",
+            lane_timeout=60,
+            run_perf=True,
+            perf_timeout=120,
+            keep_cluster=True,
+        )
+        cmd = main_lane.container_command(
+            cfg,
+            "/runs/20261207_000000-p1-main",
+            "a" * 40,
+            "main-deadbee",
+            "lane-name",
+            "/lane",
+            "ltp:posix-cv-smoke",
+        )
+        self.assertEqual(cmd[3], "60")
+        self.assertIn("RUN_PERF=0", " ".join(cmd))
 
 
 class EvidenceTest(unittest.TestCase):
@@ -444,6 +507,24 @@ class EvidenceTest(unittest.TestCase):
             {"name": "main-lane", "host_run_id": "20261207_000000-p1-main"},
         )
 
+    def test_records_the_ltp_plan_for_suites_remaining(self):
+        run_json = os.path.join(self.tmp, "20261207_000000-p1-main", "run.json")
+        self._write(run_json, {"status": "passed"})
+        main_lane.annotate_expected_suites(
+            run_json, ["ltp:posix-cv-smoke", "nextest:ci-no-ufs", "ltp:fsx"]
+        )
+        with open(run_json, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data["suites_expected"], ["ltp:posix-cv-smoke", "ltp:fsx"])
+
+    def test_non_ltp_lane_does_not_claim_remaining_suites(self):
+        run_json = os.path.join(self.tmp, "20261207_000000-p1-main", "run.json")
+        self._write(run_json, {"status": "passed"})
+        main_lane.annotate_expected_suites(run_json, ["nextest:ci-no-ufs"])
+        with open(run_json, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertNotIn("suites_expected", data)
+
 
     def test_second_run_is_rejected(self):
         tmp = tempfile.mkdtemp()
@@ -488,6 +569,17 @@ class ContainerScriptTest(unittest.TestCase):
         self.assertIn("/cvtest/tools/known_failures.py", script)
         self.assertIn("python3 /cvtest/lanes/nextest_merge.py", script)
         self.assertNotIn('"tool": "nextest"', script)
+
+    def test_runs_perf_and_merges_the_fragment(self):
+        script = self._script()
+        self.assertIn("RUN_PERF", script)
+        self.assertIn("perf-benchmark", script)
+        self.assertIn("/cvtest/lanes/profile_runner.py", script)
+        self.assertIn("/cvtest/lanes/perf_merge.py", script)
+        self.assertIn("--perf-dir", script)
+        self.assertIn("KEEP_CLUSTER", script)
+        self.assertIn("perf_rc", script)
+        self.assertNotIn("lane_rc=$perf_rc", script)
 
 
 if __name__ == "__main__":

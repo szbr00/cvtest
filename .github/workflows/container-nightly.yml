@@ -1,7 +1,7 @@
 # Nightly container lane: one privileged container per cvtest suite runs a
 # scoped build, a build_dir FUSE deploy, the suite and teardown, after an
-# optional cargo nextest source pass. The whole night is bounded by
-# LANE_TIMEOUT, which main_lane.py divides per suite and clamps nextest to.
+# optional cargo nextest source pass and an optional report-only performance
+# campaign. LANE_TIMEOUT bounds the suites; PERF_TIMEOUT bounds the benchmark.
 # Every run directory is merged into one public report with a profile table.
 #
 # The schedule only runs in the delivery repo; forks keep workflow_dispatch.
@@ -32,6 +32,11 @@ on:
         required: false
         default: true
         type: boolean
+      run_perf:
+        description: 'run the metadata and FIO benchmarks (report only)'
+        required: false
+        default: true
+        type: boolean
       suite:
         description: 'one or more cvtest suite ids, comma separated'
         required: false
@@ -55,6 +60,7 @@ on:
 
 permissions:
   contents: read
+  models: read  # failure attribution uses GitHub Models when no API key is set
 
 concurrency:
   group: container-nightly-${{ github.ref }}
@@ -128,7 +134,7 @@ jobs:
     # Daily schedule only in the delivery repo; dispatch works in forks.
     if: inputs.withdraw != true && (github.event_name != 'schedule' || github.repository == 'szbr00/cvtest')
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 360
     env:
       REPO_DIR: ${{ github.workspace }}/curvine
       CVTEST_DIR: ${{ github.workspace }}
@@ -142,7 +148,9 @@ jobs:
       FETCH: '0'
       UPDATE: '0'
       PULL_IMAGE: ${{ inputs.build_image && '0' || '1' }}
-      RUN_NEXTEST: ${{ inputs.run_nextest == false && '0' || '1' }}
+      RUN_NEXTEST: ${{ github.event_name == 'workflow_dispatch' && inputs.run_nextest == false && '0' || '1' }}
+      RUN_PERF: ${{ github.event_name == 'workflow_dispatch' && inputs.run_perf == false && '0' || '1' }}
+      PERF_TIMEOUT: '3600'
       NEXTEST_PROFILE: ci-no-ufs
       NEXTEST_FEATURES: curvine-server/fault-injection
       NEXTEST_TIMEOUT: '7200'
@@ -243,6 +251,19 @@ jobs:
         if: always()
         run: |
           sudo chown -R "$(id -u):$(id -g)" runs .cache 2>/dev/null || true
+
+      - name: Attribute failures
+        # Optional analysis: a missing credential, endpoint or reply leaves the
+        # lane's own groups in place and never changes the verdict.
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTRIBUTION_API_KEY: ${{ secrets.ATTRIBUTION_API_KEY }}
+          ATTRIBUTION_BASE_URL: ${{ vars.ATTRIBUTION_BASE_URL }}
+          ATTRIBUTION_MODEL: ${{ vars.ATTRIBUTION_MODEL }}
+        run: python3 lanes/attribute_failures.py runs
 
       - name: Render Step Summary
         if: always()

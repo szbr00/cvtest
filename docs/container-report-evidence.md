@@ -224,5 +224,29 @@ Related issue / Risks / Failure attribution 门禁行 PASS）、发送端与接�
 与接收端 `validate_report.py` 都接收；runltp 侧用同格式日志验证
 `fetch01 → fetch01 1 TFAIL : fetch01.c:151: fetch() failed, errno 5 (Input/output error)`。
 `bash tests/run.sh` 全绿。F.4（容器 lane 的 `performance` 生产者与 `suites_expected`）
-仍未落盘。
+当时仍未落盘，修复见下一节。
+
+## H. F.4 的修复落盘（2026-12-08，测试侧）
+
+性能数据的旧来源是 full-chain 的 `perf-benchmark` profile：`perf.sh` 在独立集群上
+跑 `curvine-cli bench --workload metadata` 和 `build/dist/tests/fio-bench.py`，由
+`perf_runner.py` 写进 `profile.json` 的 `performance`。容器 lane 现在在首个 suite
+容器里、nextest 之后跑同一个 profile：
+
+1. `lanes/main_lane_container.sh` 用 `profile_runner.py --profile perf-benchmark
+   --report-only` 把 fragment 写到 `runs/<run>/perf/`；`RUN_PERF` 默认关闭，workflow
+   的 `run_perf` 默认打开，`PERF_TIMEOUT` 默认 3600 秒，外层容器预算相应加上它。
+2. 新增 `lanes/perf_merge.py` 只把 fragment 的 `performance`（status、context、
+   metadata、fio、evidence）复制进 `run.json`，并登记 `perf/` 下的证据路径；不改
+   `status`、counts、`failure_groups`、`failure_attribution` 或退出码，并强制
+   `gate_mode: report_only`，所以 benchmark 变慢或失败不会把绿色 lane 判红。
+3. `suites_expected` 由 host 的 `main_lane.annotate_expected_suites()` 写入：取本轮
+   `SUITES` 里的 `ltp:` 项，和旧报告 `Suites remaining` 的口径一致；每个 run 都写全
+   计划，某个 suite 中途没产出 run 时聚合仍知道剩余量。
+4. `KEEP_CLUSTER=1` 时跳过 perf，因为两个集群使用同一组固定端口。
+
+验证：`tests/test_perf_merge.py` 覆盖 fragment 复制、无效行丢弃、report-only 强制、
+路径越界拒绝与 schema 校验；用 v3 fixture 合并后 `schemas/run.schema.json` 通过，
+`tools/render_public_report.py` 正常输出 Performance 两表与 `Suites remaining`。
+`bash tests/run.sh` 全绿。真实容器内的 perf 端口与耗时仍需在 nightly 首次运行确认。
 
