@@ -44,7 +44,7 @@ SAFE_TEXT_RE = re.compile(r"^[A-Za-z0-9 .,:()_/-]+$")
 # A sentence never needs a 7+ character hex blob: that shape is how a commit or a
 # partial digest reaches the public report. Requiring at least one letter keeps a
 # plain sample count such as 1000000 publishable.
-HEX_BLOB_RE = re.compile(r"\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
+HEX_BLOB_RE = re.compile(r"\b(?=[0-9a-f]{7,}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,}\b")
 ERROR_MAX = 80
 TEXT_MAX = 80
 RISK_MAX = 160

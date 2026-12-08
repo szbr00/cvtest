@@ -531,6 +531,40 @@ class AttributionTest(unittest.TestCase):
         self.assertIn("No known risks were recorded.", text)
         self.assertEqual([], rpr.validate_document(text))
 
+    def test_a_hex_blob_in_evidence_text_is_dropped(self):
+        # 7+ hex characters with at least one letter is the shape of a commit or a
+        # digest; FORBIDDEN only catches the exact 40 and 64 character forms.
+        text, _ = self._render([
+            {"case": "fetch01", "status": "FAILED",
+             "error": "worker matched " + "c" * 64 + " on the journal",
+             "group": "g-ltp-eio"},
+        ])
+        self.assertNotIn("c" * 64, text)
+        self.assertIn("| fetch01 | ltp:posix-cv-smoke | FAILED | - | g-ltp-eio |", text)
+
+    def test_no_evidence_keeps_every_attribution_block_absent(self):
+        run_dir, run = make_run(self.tmp, status="failed", suites=[suite(
+            "ltp", "posix-cv-smoke", "failed",
+            {"total": 53, "passed": 51, "failed": 2, "skipped": 0},
+            result=LTP_FAIL, failed_cases=[])])
+        text, meta = rpr.render(run, run_dir)
+        for heading in ("### Failure analysis", "### Failed case summary",
+                        "### Common root-cause groups"):
+            self.assertNotIn(heading, text)
+        self.assertNotIn("| Failure attribution |", text)
+        self.assertNotIn("- Related issue:", text)
+        self.assertIn("| Suite | Reported failures | Case names | Delta |", text)
+        self.assertEqual("NO-GO", meta["verdict"])
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+
+    def test_empty_evidence_blocks_render_like_absent_ones(self):
+        text, _ = self._render([], groups=[])
+        self.assertNotIn("### Failure analysis", text)
+        self.assertNotIn("| Failure attribution |", text)
+        # _render always carries source_failed, so only the attribution blocks
+        # disappear here; the reconciliation column switch is its own test.
+        self.assertIn("| Suite | Reported failures | Source failures | Delta |", text)
+
 
 class PerformanceTest(unittest.TestCase):
     def setUp(self):
