@@ -176,6 +176,13 @@ class ExclusionsTest(unittest.TestCase):
         self.assertIn("gf01", tags)
         self.assertNotIn("#", "".join(tags))
 
+    def test_host_gaps_cover_the_ipv6_and_pidfd_cases_only(self):
+        tags = evidence.ltp_exclusions(ROOT)
+        for tag in ("landlock08", "recvmsg02", "ioctl_pidfd05", "ioctl_pidfd06"):
+            self.assertIn(tag, tags)
+        # setxattr03 is a real FUSE capability gap and must stay visible.
+        self.assertNotIn("setxattr03", tags)
+
 
 if __name__ == "__main__":
     unittest.main()
