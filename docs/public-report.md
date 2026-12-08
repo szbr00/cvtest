@@ -136,6 +136,15 @@ python3 tools/publish_public_report.py \
   --repo szbr00/test-reports --channel probe
 ```
 
+## Full-chain reports
+
+The full-chain nightly uses the same delivery path with a different kind. The
+renderer is `tools/render_full_chain_report.py`; pass `--kind full-chain` to the
+publisher so it dispatches `curvine-full-chain-report` with slug `full-chain`.
+The destination validator accepts that slug with its own title, tags and
+section list, and still allows the performance table header `SPEED GiB/s`.
+See `docs/full-chain-expansion.md` for the matrix and rollout.
+
 ## Receiving workflow
 
 `CurvineIO/test-reports` (and the staging fork) owns

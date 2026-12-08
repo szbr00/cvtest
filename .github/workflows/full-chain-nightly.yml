@@ -1,0 +1,351 @@
+# Full-chain nightly: manifest-driven profile matrix, aggregated verdict and
+# sanitized public report. Fast/integration/CSI run on hosted runners; the
+# privileged FUSE/LTP/performance profiles run on the self-hosted pool.
+name: Full-chain nightly
+
+on:
+  schedule:
+    - cron: '0 19 * * *'  # 03:00 Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'curvine branch to test'
+        required: false
+        default: main
+        type: string
+      image:
+        description: 'tests image pinned by digest (empty = workflow default)'
+        required: false
+        default: ''
+        type: string
+      publish:
+        description: 'publish the sanitized full-chain report to test-reports'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-chain-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DEFAULT_IMAGE: curvine/curvine-tests@sha256:7f756193ea488421699421eaaae451210f20cbb06a6ef6f17d6628f241d7a892
+  IMAGE: ${{ inputs.image || 'curvine/curvine-tests@sha256:7f756193ea488421699421eaaae451210f20cbb06a6ef6f17d6628f241d7a892' }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      gaps: ${{ steps.check.outputs.gaps }}
+    steps:
+      - name: Checkout cvtest
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Checkout curvine
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: CurvineIO/curvine
+          ref: ${{ inputs.ref || 'main' }}
+          path: curvine
+          persist-credentials: false
+
+      - name: Report coverage gaps
+        id: check
+        run: |
+          set -euo pipefail
+          mkdir -p runs
+          CURVINE_DIR=curvine python3 tools/full_chain.py check --json --out runs/coverage.json || true
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          data = json.load(open("runs/coverage.json"))
+          blocking = [g.get("id") for g in data.get("blocking_gaps") or []]
+          print("gaps=%s" % ",".join(str(item) for item in blocking))
+          PY
+
+      - name: Build profile matrix
+        id: matrix
+        env:
+          SELF_HOSTED_RUNNER: ${{ vars.FULL_CHAIN_SELF_HOSTED_RUNNER || 'self-hosted' }}
+        run: |
+          set -euo pipefail
+          python3 tools/full_chain.py plan --self-hosted-runner "$SELF_HOSTED_RUNNER" --out runs/matrix.json
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          matrix = json.load(open("runs/matrix.json"))
+          include = [item for item in matrix["include"] if item["profile"] != "fast"]
+          print("matrix=%s" % json.dumps({"include": include}, separators=(",", ":")))
+          PY
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: full-chain-coverage
+          path: runs/coverage.json
+          if-no-files-found: warn
+
+  fast:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout cvtest
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Checkout curvine
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: CurvineIO/curvine
+          ref: ${{ inputs.ref || 'main' }}
+          path: curvine
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare branch and caches
+        run: |
+          set -euo pipefail
+          branch="${{ inputs.ref || 'main' }}"
+          git -C curvine checkout -B "$branch" "origin/$branch"
+          mkdir -p .cache/cargo .cache/rustup runs/profiles/fast
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker system prune -af --volumes >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Ensure /dev/fuse
+        run: |
+          if [ ! -e /dev/fuse ]; then
+            sudo modprobe fuse || true
+            [ -e /dev/fuse ] || sudo mknod /dev/fuse c 10 229
+          fi
+          sudo chmod 666 /dev/fuse
+
+      - name: Run fast lane
+        id: lane
+        continue-on-error: true
+        env:
+          REPO_DIR: ${{ github.workspace }}/curvine
+          CVTEST_DIR: ${{ github.workspace }}
+          RUNS_DIR: ${{ github.workspace }}/runs/fast
+          CARGO_REGISTRY_DIR: ${{ github.workspace }}/.cache/cargo
+          RUSTUP_TOOLCHAINS_DIR: ${{ github.workspace }}/.cache/rustup
+          INSTANCE_ID: gha-fullchain-fast
+          IMAGE: ${{ env.IMAGE }}
+          MAIN_BRANCH: ${{ inputs.ref || 'main' }}
+          FETCH: '0'
+          UPDATE: '0'
+          PULL_IMAGE: '1'
+          RUN_NEXTEST: '1'
+          NEXTEST_PROFILE: ci-no-ufs
+          NEXTEST_FEATURES: curvine-server/fault-injection
+          SUITE: ltp:posix-cv-smoke
+          LANE_TIMEOUT: '10800'
+          CARGO_BUILD_JOBS: '4'
+        run: python3 lanes/main_lane.py
+
+      - name: Summarize fast profile
+        if: always()
+        run: |
+          set -euo pipefail
+          run_json="$(find runs/fast -name run.json -print -quit || true)"
+          if [ -z "$run_json" ]; then
+            echo "::error::fast lane produced no run.json"
+            exit 1
+          fi
+          python3 lanes/profiles/fast_summary.py \
+            --run-json "$run_json" \
+            --out runs/profiles/fast/profile.json || true
+
+      - name: Upload fast profile
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: full-chain-profile-fast
+          path: runs/profiles
+          if-no-files-found: warn
+
+      - name: Fail when the fast lane failed
+        if: steps.lane.outcome == 'failure'
+        run: exit 1
+
+  profile:
+    needs: plan
+    if: needs.plan.outputs.matrix != '' && needs.plan.outputs.matrix != '{"include":[]}'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Checkout cvtest
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Checkout curvine
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: CurvineIO/curvine
+          ref: ${{ inputs.ref || 'main' }}
+          path: curvine
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Free disk space
+        if: matrix.runner_kind == 'hosted'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker system prune -af --volumes >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Ensure /dev/fuse
+        run: |
+          if [ ! -e /dev/fuse ]; then
+            sudo modprobe fuse || true
+            [ -e /dev/fuse ] || sudo mknod /dev/fuse c 10 229
+          fi
+          sudo chmod 666 /dev/fuse 2>/dev/null || true
+          ls -l /dev/fuse
+
+      - name: Prepare caches
+        run: mkdir -p .cache/cargo .cache/rustup "runs/profiles/${{ matrix.profile }}"
+
+      - name: Run profile
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --name "fc-${{ github.run_id }}-${{ matrix.profile }}" \
+            --privileged \
+            --device /dev/fuse \
+            --sysctl net.ipv6.conf.all.disable_ipv6=1 \
+            --sysctl net.ipv6.conf.default.disable_ipv6=1 \
+            --sysctl net.ipv6.conf.lo.disable_ipv6=1 \
+            -v "$PWD/curvine:/workspace" \
+            -v "$PWD:/cvtest:ro" \
+            -v "$PWD/runs:/runs" \
+            -v "$PWD/.cache/cargo:/root/.cargo/registry" \
+            -v "$PWD/.cache/rustup:/root/.rustup/toolchains" \
+            -e "IMAGE=${{ env.IMAGE }}" \
+            -e "REPO_ROOT=/workspace" \
+            -e "CVTEST_ROOT=/cvtest" \
+            -e "INSTANCE_ID=gha-fc-${{ github.run_id }}-${{ matrix.profile }}" \
+            -e "MOUNT_PATH=/curvine-fuse" \
+            -e "CARGO_BUILD_JOBS=4" \
+            -e "CARGO_PROFILE_DEV_DEBUG=line-tables-only" \
+            -e "CARGO_PROFILE_TEST_DEBUG=line-tables-only" \
+            -e "CARGO_INCREMENTAL=0" \
+            -e "RUST_LOG=info" \
+            -e "PROFILE_REPORT_ONLY=${{ matrix.report_only && '1' || '0' }}" \
+            -w /workspace \
+            "${{ env.IMAGE }}" \
+            bash -lc "python3 /cvtest/lanes/profile_runner.py \
+              --profile '${{ matrix.profile }}' \
+              --repo /workspace \
+              --cvtest /cvtest \
+              --out-dir '/runs/profiles/${{ matrix.profile }}' \
+              ${{ matrix.report_only && '--report-only' || '' }}"
+
+      - name: Upload profile evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: full-chain-profile-${{ matrix.profile }}
+          path: runs/profiles
+          if-no-files-found: warn
+
+  aggregate:
+    needs: [plan, fast, profile]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout cvtest
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Checkout curvine
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: CurvineIO/curvine
+          ref: ${{ inputs.ref || 'main' }}
+          path: curvine
+          persist-credentials: false
+
+      - name: Download profile artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: full-chain-profile-*
+          path: runs
+          merge-multiple: true
+
+      - name: Aggregate profile results
+        id: aggregate
+        run: |
+          set -euo pipefail
+          rc=0
+          CURVINE_DIR=curvine python3 tools/full_chain.py aggregate \
+            --profiles-dir runs/profiles \
+            --out runs/full-chain.json || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          if [ "$rc" -eq 2 ]; then
+            echo "::error::aggregate input was invalid"
+            exit 2
+          fi
+          python3 - <<'PY'
+          import json
+          data = json.load(open("runs/full-chain.json"))
+          print("verdict=%s blocking=%s" % (data.get("verdict"), data.get("blocking")))
+          PY
+
+      - name: Render public report
+        run: |
+          set -euo pipefail
+          python3 tools/render_full_chain_report.py runs/full-chain.json \
+            --baseline config/full-chain-perf-baseline.json \
+            --out runs/full-chain-report.md \
+            --meta runs/full-chain-report-meta.json
+
+      - name: Upload aggregate and report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: full-chain-result
+          path: |
+            runs/full-chain.json
+            runs/full-chain-report.md
+            runs/full-chain-report-meta.json
+          if-no-files-found: warn
+
+      - name: Publish report
+        if: always() && hashFiles('runs/full-chain-report.md') != '' && vars.PUBLISH_TEST_REPORTS == 'true' && (github.event_name == 'schedule' || inputs.publish == true)
+        env:
+          TEST_REPORTS_REPO: ${{ vars.TEST_REPORTS_REPO || 'CurvineIO/test-reports' }}
+          TEST_REPORTS_CHANNEL: ${{ vars.TEST_REPORTS_CHANNEL || 'probe' }}
+          GH_TOKEN: ${{ secrets.TEST_REPORTS_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 tools/publish_public_report.py \
+            --kind full-chain \
+            --report runs/full-chain-report.md \
+            --meta runs/full-chain-report-meta.json
+
+      - name: Fail when the full chain is NO-GO
+        if: steps.aggregate.outputs.rc != '0'
+        run: |
+          echo "::error::full-chain verdict is NO-GO; see the uploaded result artifact"
+          exit 1

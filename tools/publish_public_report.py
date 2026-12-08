@@ -19,12 +19,16 @@ import sys
 
 TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS_DIR)
-import render_public_report as report  # noqa: E402
+import render_public_report as container_report  # noqa: E402
+import render_full_chain_report as full_chain_report  # noqa: E402
 
 MAX_PAYLOAD_BYTES = 60000
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 CHANNELS = ("release", "probe")
-WITHDRAW_EVENT = report.EVENT_TYPE + "-withdraw"
+KINDS = {
+    "container-lane": container_report,
+    "full-chain": full_chain_report,
+}
 
 
 def _read(path):
@@ -32,18 +36,18 @@ def _read(path):
         return handle.read()
 
 
-def _identity(meta, channel):
+def _identity(meta, channel, module):
     if channel not in CHANNELS:
         raise ValueError("channel must be one of %s" % ", ".join(CHANNELS))
     if not isinstance(meta, dict):
         raise ValueError("metadata is not an object")
     date = meta.get("date")
     slug = meta.get("slug")
-    if not isinstance(date, str) or not report.DATE_RE.match(date):
+    if not isinstance(date, str) or not module.DATE_RE.match(date):
         raise ValueError("metadata date must be YYYY-MM-DD")
-    if slug != report.SLUG:
-        raise ValueError("metadata slug must be %s" % report.SLUG)
-    expected = "%s-%s.md" % (date, report.SLUG)
+    if slug != module.SLUG:
+        raise ValueError("metadata slug must be %s" % module.SLUG)
+    expected = "%s-%s.md" % (date, module.SLUG)
     if meta.get("filename") != expected:
         raise ValueError("metadata filename must be %s" % expected)
     return date, expected
@@ -57,13 +61,13 @@ def _encode(payload):
     return encoded
 
 
-def build_payload(text, meta, channel="release"):
-    date, expected = _identity(meta, channel)
+def build_payload(text, meta, channel="release", module=container_report):
+    date, expected = _identity(meta, channel, module)
     payload = {
-        "event_type": report.EVENT_TYPE,
+        "event_type": module.EVENT_TYPE,
         "client_payload": {
             "date": date,
-            "slug": report.SLUG,
+            "slug": module.SLUG,
             "channel": channel,
             "content": text,
         },
@@ -71,13 +75,13 @@ def build_payload(text, meta, channel="release"):
     return _encode(payload), expected
 
 
-def build_withdraw_payload(meta, channel="release"):
-    date, expected = _identity(meta, channel)
+def build_withdraw_payload(meta, channel="release", module=container_report):
+    date, expected = _identity(meta, channel, module)
     payload = {
-        "event_type": WITHDRAW_EVENT,
+        "event_type": module.EVENT_TYPE + "-withdraw",
         "client_payload": {
             "date": date,
-            "slug": report.SLUG,
+            "slug": module.SLUG,
             "channel": channel,
         },
     }
@@ -105,6 +109,8 @@ def main(argv=None):
     parser.add_argument("--meta", required=True)
     parser.add_argument("--repo",
                         default=os.environ.get("TEST_REPORTS_REPO", "CurvineIO/test-reports"))
+    parser.add_argument("--kind", default="container-lane", choices=sorted(KINDS),
+                        help="report kind; selects the dispatch event and filename slug")
     parser.add_argument("--channel", default=os.environ.get("TEST_REPORTS_CHANNEL", "release"),
                         choices=CHANNELS,
                         help="probe lands in content/_probe, which Hugo never renders")
@@ -116,6 +122,7 @@ def main(argv=None):
     if not REPO_RE.match(args.repo):
         print("repo must be owner/name", file=sys.stderr)
         return 2
+    module = KINDS[args.kind]
     try:
         meta = json.loads(_read(args.meta))
     except (OSError, ValueError) as exc:
@@ -123,14 +130,14 @@ def main(argv=None):
         return 2
 
     if args.withdraw:
-        event = WITHDRAW_EVENT
+        event = module.EVENT_TYPE + "-withdraw"
         try:
-            payload, filename = build_withdraw_payload(meta, args.channel)
+            payload, filename = build_withdraw_payload(meta, args.channel, module)
         except ValueError as exc:
             print("cannot build payload: %s" % exc, file=sys.stderr)
             return 2
     else:
-        event = report.EVENT_TYPE
+        event = module.EVENT_TYPE
         if not args.report:
             print("--report is required unless --withdraw is set", file=sys.stderr)
             return 2
@@ -139,14 +146,14 @@ def main(argv=None):
         except OSError as exc:
             print("cannot read report inputs: %s" % exc, file=sys.stderr)
             return 2
-        errors = report.validate_document(
+        errors = module.validate_document(
             text, meta.get("date") if isinstance(meta, dict) else None)
         if errors:
             for error in errors:
                 print("invalid report: %s" % error, file=sys.stderr)
             return 2
         try:
-            payload, filename = build_payload(text, meta, args.channel)
+            payload, filename = build_payload(text, meta, args.channel, module)
         except ValueError as exc:
             print("cannot build payload: %s" % exc, file=sys.stderr)
             return 2
