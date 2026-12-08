@@ -150,15 +150,17 @@ See `docs/full-chain-expansion.md` for the matrix and rollout.
 `CurvineIO/test-reports` (and the staging fork) owns
 `.github/workflows/ingest-report.yml`. It:
 
-1. accepts `repository_dispatch` types `curvine-container-report` and
-   `curvine-container-report-withdraw`;
+1. accepts `repository_dispatch` types `curvine-container-report`,
+   `curvine-container-report-withdraw`, `curvine-full-chain-report` and
+   `curvine-full-chain-report-withdraw`;
 2. validates `date`, `slug`, `channel`, size, front matter, tables and redaction
    rules;
 3. writes `content/reports/YYYY-MM-DD-container-lane.md` for the `release`
    channel, or `content/_probe/YYYY-MM-DD-container-lane.md` for `probe`
    (overwriting the same day on rerun);
-4. commits and pushes with its own token, which triggers the existing Pages
-   build.
+4. commits and pushes with its own token; a push made with `GITHUB_TOKEN` does
+   not emit a push event, so the workflow then runs `gh workflow run pages.yml`
+   (`workflow_dispatch` is exempt from that restriction) to rebuild the site.
 
 Posts older than 30 days are pruned by the site's existing deploy workflow;
 probe posts are pruned after 3 days.
