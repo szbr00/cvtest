@@ -1,0 +1,23 @@
+# Known-failure baseline for the container lane.
+#
+# One `package::test_file::test_case` per line, copied from
+# nextest's test_summary.json (test_case keeps its `::` module path). Blank
+# lines and lines starting with `#` are ignored.
+#
+# A run whose failures are all listed here still passes; any failure not
+# listed is a new regression and keeps the lane red. Remove an entry once its
+# fix lands upstream.
+#
+# Fixes for every entry below are committed on fix/stale-workspace-tests and
+# await an upstream PR; retire each line after it merges.
+curvine-proto::proto_pipeline_test::test_block_write_request_round_trip_with_pipeline_stream
+curvine-raft::lib::raft::raft_node::raft_node_recovery_tests::a_restarting_candidate_anchors_the_snapshot_marker_at_the_restored_state
+curvine-raft::lib::raft::raft_node::raft_node_recovery_tests::leader_step_down_reinstalls_the_local_snapshot_and_reanchors_the_markers
+curvine-server::journal_test::test_apply_snapshot_refuses_empty_over_populated_files
+curvine-server::journal_test::test_journal_replay_consistency_between_leader_and_follower
+curvine-server::journal_test::test_master_restart_with_snapshot_recovery
+curvine-server::journal_test::test_ufs_loader_complete_file_skips_non_mount
+curvine-server::journal_test::test_ufs_loader_mkdir_recreates_missing_ufs_parent
+curvine-server::journal_test::test_coalesced_add_block_replays_identically_on_follower
+curvine-server::journal_test::test_raft_consensus_and_state_synchronization_between_two_masters
+curvine-server::serving_gate_failover_test::abrupt_failover_during_writes_keeps_inode_ids_unique

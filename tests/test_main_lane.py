@@ -1,0 +1,389 @@
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SPEC = importlib.util.spec_from_file_location(
+    "main_lane", os.path.join(ROOT, "lanes", "main_lane.py")
+)
+main_lane = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(main_lane)
+
+
+def git(repo, *args, check=True):
+    return subprocess.run(
+        ["git", "-C", repo] + list(args),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=check,
+    ).stdout.strip()
+
+
+def make_repo(tmp):
+    repo = os.path.join(tmp, "repo")
+    os.makedirs(repo)
+    subprocess.run(["git", "init", "-b", "main", repo], check=True, stdout=subprocess.DEVNULL)
+    git(repo, "config", "user.email", "lane@example.invalid")
+    git(repo, "config", "user.name", "lane")
+    with open(os.path.join(repo, "tracked.txt"), "w", encoding="utf-8") as handle:
+        handle.write("one\n")
+    git(repo, "add", "tracked.txt")
+    git(repo, "commit", "-m", "initial")
+    return repo
+
+
+class VersionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = make_repo(self.tmp)
+
+    def test_branch_version(self):
+        short = git(self.repo, "rev-parse", "--short", "HEAD")
+        self.assertEqual(main_lane.predict_version(self.repo), "main-%s" % short)
+
+    def test_tagged_head_uses_tag_and_strips_v(self):
+        short = git(self.repo, "rev-parse", "--short", "HEAD")
+        git(self.repo, "tag", "v0.6.1-alpha")
+        self.assertEqual(
+            main_lane.predict_version(self.repo), "0.6.1-alpha-%s" % short
+        )
+
+    def test_detached_head_is_rejected(self):
+        git(self.repo, "checkout", "--detach", "HEAD")
+        with self.assertRaises(main_lane.LaneError):
+            main_lane.predict_version(self.repo)
+
+    def test_dirty_tracked_file_suffixes_version(self):
+        with open(os.path.join(self.repo, "tracked.txt"), "w", encoding="utf-8") as handle:
+            handle.write("two\n")
+        short = git(self.repo, "rev-parse", "--short", "HEAD")
+        self.assertEqual(
+            main_lane.predict_version(self.repo), "main-%s-dirty" % short
+        )
+
+    def test_sanitize_component(self):
+        self.assertEqual(main_lane.sanitize_component("codex/fix-1243"), "codex-fix-1243")
+        self.assertEqual(main_lane.sanitize_component("release/1.0"), "release-1.0")
+
+
+class CheckoutTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = make_repo(self.tmp)
+        git(self.repo, "remote", "add", "origin", self.repo)
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def _cfg(self):
+        return {"repo": self.repo, "remote": "origin", "branch": "main", "fetch": False, "update": False}
+
+    def test_clean_checkout_matches_upstream(self):
+        self.assertEqual(
+            main_lane.ensure_checkout(self._cfg()), git(self.repo, "rev-parse", "HEAD")
+        )
+
+    def test_dirty_checkout_is_rejected(self):
+        with open(os.path.join(self.repo, "tracked.txt"), "w", encoding="utf-8") as handle:
+            handle.write("dirty\n")
+        with self.assertRaises(main_lane.LaneError) as caught:
+            main_lane.ensure_checkout(self._cfg())
+        self.assertIn("not clean", str(caught.exception))
+
+    def test_wrong_branch_is_rejected(self):
+        git(self.repo, "checkout", "-b", "other")
+        with self.assertRaises(main_lane.LaneError) as caught:
+            main_lane.ensure_checkout(self._cfg())
+        self.assertIn("expected branch main", str(caught.exception))
+
+    def test_missing_loose_tag_ref_is_restored(self):
+        git(self.repo, "tag", "v0.6.1-alpha")
+        git(self.repo, "pack-refs", "--all")
+        common = git(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        loose = os.path.join(common, "refs", "tags", "v0.6.1-alpha")
+        self.assertFalse(os.path.exists(loose))
+        main_lane.ensure_checkout(self._cfg())
+        self.assertTrue(os.path.exists(loose))
+
+
+class ConfigTest(unittest.TestCase):
+    def _env(self, **overrides):
+        env = {
+            "REPO_DIR": "/repo",
+            "CVTEST_DIR": "/cvtest",
+            "RUNS_DIR": "/runs",
+            "IMAGE": "curvine/curvine-tests@sha256:" + "a" * 64,
+        }
+        env.update(overrides)
+        return env
+
+    def test_valid(self):
+        cfg = main_lane.load_config(self._env())
+        self.assertEqual(cfg["instance"], "p1-main")
+        self.assertEqual(cfg["cargo_jobs"], 4)
+        self.assertEqual(cfg["lane_timeout"], 10800)
+        self.assertTrue(cfg["run_tests"])
+        self.assertEqual(cfg["nextest_profile"], "ci-no-ufs")
+        self.assertEqual(cfg["nextest_features"], "curvine-server/fault-injection")
+        self.assertEqual(cfg["nextest_timeout"], 7200)
+        self.assertEqual(cfg["cargo_cache"], "curvine-main-lane-cargo")
+        self.assertEqual(cfg["cargo_registry_dir"], "")
+        self.assertEqual(cfg["rustup_toolchains_dir"], "")
+        self.assertEqual(cfg["profile_debug"], "line-tables-only")
+        self.assertTrue(cfg["known_failures"].endswith("config/known-failures.txt"))
+
+    def test_registry_dir_disables_named_volume(self):
+        cfg = main_lane.load_config(
+            self._env(CARGO_REGISTRY_DIR="/cache/cargo", RUSTUP_TOOLCHAINS_DIR="/cache/rustup")
+        )
+        self.assertEqual(cfg["cargo_cache"], "")
+        self.assertEqual(cfg["cargo_registry_dir"], "/cache/cargo")
+        self.assertEqual(cfg["rustup_toolchains_dir"], "/cache/rustup")
+
+    def test_local_image_id_is_accepted(self):
+        cfg = main_lane.load_config(self._env(IMAGE="sha256:" + "b" * 64))
+        self.assertEqual(cfg["image"], "sha256:" + "b" * 64)
+
+    def test_nextest_can_be_disabled(self):
+        cfg = main_lane.load_config(self._env(RUN_NEXTEST="0"))
+        self.assertFalse(cfg["run_tests"])
+
+    def test_timeout_override(self):
+        cfg = main_lane.load_config(self._env(LANE_TIMEOUT="120"))
+        self.assertEqual(cfg["lane_timeout"], 120)
+
+    def test_image_must_be_digest_pinned(self):
+        with self.assertRaises(main_lane.LaneError):
+            main_lane.load_config(self._env(IMAGE="curvine/curvine-tests:rocky9"))
+
+    def test_bad_integer_is_rejected(self):
+        with self.assertRaises(main_lane.LaneError):
+            main_lane.load_config(self._env(CARGO_BUILD_JOBS="many"))
+
+    def test_bad_instance_is_rejected(self):
+        with self.assertRaises(main_lane.LaneError):
+            main_lane.load_config(self._env(INSTANCE_ID="../escape"))
+
+    def test_bad_cargo_volume_is_rejected(self):
+        with self.assertRaises(main_lane.LaneError):
+            main_lane.load_config(self._env(CARGO_CACHE_VOLUME="../escape"))
+
+
+class ManifestTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = {
+            "instance": "p1-main",
+            "image": "curvine/curvine-tests@sha256:" + "a" * 64,
+            "cargo_jobs": 4,
+            "keep_cluster": False,
+            "base_dir": "/repo",
+            "known_failures": "/repo/config/known-failures.txt",
+            "run_tests": True,
+            "nextest_profile": "ci-no-ufs",
+            "nextest_features": "curvine-server/fault-injection",
+            "nextest_timeout": 7200,
+            "cargo_cache": "curvine-main-lane-cargo",
+            "cargo_registry_dir": "",
+            "rustup_toolchains_dir": "",
+            "profile_debug": "line-tables-only",
+        }
+
+    def test_build_dir_manifest_shape(self):
+        head = "d" * 40
+        manifest = main_lane.build_manifest(
+            self.cfg, head, "main-dec55ca3", "rustc 1.98.1 (test)"
+        )
+        self.assertEqual(manifest["schema_version"], 1)
+        self.assertEqual(manifest["artifact"]["source"], "build_dir")
+        self.assertEqual(manifest["artifact"]["path"], "/workspace/build/dist")
+        self.assertNotIn("sha256", manifest["artifact"])
+        self.assertEqual(manifest["build"]["commit"], head)
+        self.assertFalse(manifest["build"]["dirty"])
+        self.assertTrue(manifest["fuse"]["enabled"])
+        self.assertTrue(manifest["dirs"]["logs"].startswith(manifest["instance"]["work_dir"] + "/"))
+
+    def test_container_command_mounts_and_env(self):
+        cfg = dict(
+            self.cfg,
+            repo="/src",
+            cvtest="/checkout",
+            suite="ltp:posix-cv-smoke",
+            lane_timeout=60,
+        )
+        cmd = main_lane.container_command(
+            cfg, "/runs/20261207_000000-p1-main", "a" * 40, "main-deadbee", "lane-name", "/lane"
+        )
+        joined = " ".join(cmd)
+        self.assertIn("/src:/workspace", joined)
+        self.assertIn("/checkout:/cvtest:ro", joined)
+        self.assertIn("/runs/20261207_000000-p1-main:/runs", joined)
+        self.assertIn("EXPECTED_COMMIT=" + "a" * 40, joined)
+        self.assertIn("EXPECTED_VERSION=main-deadbee", joined)
+        self.assertIn("--device /dev/fuse", joined)
+        self.assertIn("net.ipv6.conf.all.disable_ipv6=1", joined)
+        self.assertNotIn("/automation:/automation:ro", joined)
+        self.assertIn("/repo/config/known-failures.txt:/known-failures:ro", joined)
+        self.assertIn("RUN_NEXTEST=1", joined)
+        self.assertIn("NEXTEST_PROFILE=ci-no-ufs", joined)
+        self.assertIn("NEXTEST_TIMEOUT=7200", joined)
+        self.assertIn("KNOWN_FAILURES=/known-failures", joined)
+        self.assertIn("HOST_UID=", joined)
+        self.assertIn("curvine-main-lane-cargo:/root/.cargo/registry", joined)
+        self.assertIn("CARGO_PROFILE_DEV_DEBUG=line-tables-only", joined)
+        self.assertIn("CARGO_PROFILE_TEST_DEBUG=line-tables-only", joined)
+        self.assertIn("CARGO_INCREMENTAL=0", joined)
+
+    def test_container_command_uses_host_cache_dirs(self):
+        cfg = dict(
+            self.cfg,
+            repo="/src",
+            cvtest="/checkout",
+            suite="ltp:posix-cv-smoke",
+            lane_timeout=60,
+            cargo_cache="",
+            cargo_registry_dir="/cache/cargo",
+            rustup_toolchains_dir="/cache/rustup",
+        )
+        cmd = main_lane.container_command(
+            cfg, "/runs/20261207_000000-p1-main", "a" * 40, "main-deadbee", "lane-name", "/lane"
+        )
+        joined = " ".join(cmd)
+        self.assertIn("/cache/cargo:/root/.cargo/registry", joined)
+        self.assertIn("/cache/rustup:/root/.rustup/toolchains", joined)
+        self.assertNotIn("curvine-main-lane-cargo", joined)
+
+    def test_disabled_nextest_skips_its_mounts(self):
+        cfg = dict(
+            self.cfg,
+            repo="/src",
+            cvtest="/checkout",
+            suite="ltp:posix-cv-smoke",
+            lane_timeout=60,
+            run_tests=False,
+        )
+        cmd = main_lane.container_command(
+            cfg, "/runs/20261207_000000-p1-main", "a" * 40, "main-deadbee", "lane-name", "/lane"
+        )
+        joined = " ".join(cmd)
+        self.assertIn("RUN_NEXTEST=0", joined)
+        self.assertNotIn("KNOWN_FAILURES=", joined)
+        self.assertNotIn("known-failures.txt:/known-failures", joined)
+        self.assertIn("curvine-main-lane-cargo:/root/.cargo/registry", joined)
+
+
+class EvidenceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _write(self, path, payload):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            if isinstance(payload, str):
+                handle.write(payload)
+            else:
+                json.dump(payload, handle)
+
+    def test_prefers_build_failure_run(self):
+        self._write(os.path.join(self.tmp, "build-failure", "run.json"), {"status": "build_failed"})
+        self._write(os.path.join(self.tmp, "20261207_000000-p1-main", "run.json"), {"status": "passed"})
+        self.assertEqual(
+            main_lane.find_run_json(self.tmp),
+            os.path.join(self.tmp, "build-failure", "run.json"),
+        )
+
+    def test_archives_build_evidence_once(self):
+        run_dir = os.path.join(self.tmp, "run")
+        run_json = os.path.join(run_dir, "run.json")
+        self._write(run_json, {"artifacts": ["logs/deploy.log"]})
+        build_log = os.path.join(self.tmp, "work", "build.log")
+        build_version = os.path.join(self.tmp, "dist", "build-version")
+        self._write(build_log, "build\n")
+        self._write(build_version, "package_version=main-dec55ca3\n")
+
+        main_lane.archive_build_evidence(run_json, build_log, build_version)
+        main_lane.archive_build_evidence(run_json, build_log, build_version)
+
+        with open(run_json, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(
+            data["artifacts"], ["logs/deploy.log", "logs/build.log", "build-version"]
+        )
+        self.assertTrue(os.path.isfile(os.path.join(run_dir, "logs", "build.log")))
+        self.assertTrue(os.path.isfile(os.path.join(run_dir, "build-version")))
+
+    def test_result_exit_codes(self):
+        self.assertEqual(main_lane.result_exit_code({"status": "passed"}), 0)
+        self.assertEqual(main_lane.result_exit_code({"status": "build_failed"}), 1)
+        self.assertEqual(
+            main_lane.result_exit_code(
+                {"status": "deploy_failed", "failure_attribution": {"phase": "preflight"}}
+            ),
+            2,
+        )
+        self.assertEqual(
+            main_lane.result_exit_code(
+                {"status": "aborted", "failure_attribution": {"reason": "suite_aborted"}}
+            ),
+            2,
+        )
+        self.assertEqual(
+            main_lane.result_exit_code(
+                {"status": "failed", "failure_attribution": {"phase": "suite"}}
+            ),
+            1,
+        )
+
+
+
+class LockTest(unittest.TestCase):
+    def test_second_run_is_rejected(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        first = main_lane.acquire_lock(tmp)
+        self.addCleanup(first.close)
+        with self.assertRaises(main_lane.LaneError) as caught:
+            main_lane.acquire_lock(tmp)
+        self.assertIn(".main-lane.lock", str(caught.exception))
+
+
+class ContainerScriptTest(unittest.TestCase):
+    def _script(self):
+        with open(os.path.join(ROOT, "lanes", "main_lane_container.sh"), encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_syntax(self):
+        path = os.path.join(ROOT, "lanes", "main_lane_container.sh")
+        subprocess.run(["bash", "-n", path], check=True)
+
+    def test_builds_only_core_and_fuse(self):
+        self.assertIn("make build ARGS='-p core -p fuse'", self._script())
+
+    def test_trusts_bind_mounted_checkout(self):
+        self.assertIn("safe.directory /workspace", self._script())
+
+    def test_refuses_to_leave_tracked_changes(self):
+        self.assertIn("git status --porcelain -uno", self._script())
+
+    def test_hoists_cvdeploy_run_dir(self):
+        script = self._script()
+        self.assertIn('mv -t "$RUNS_DIR"', script)
+        self.assertIn("! -name 'build-failure'", script)
+
+    def test_runs_nextest_and_merges_into_run_json(self):
+        script = self._script()
+        self.assertIn("cargo nextest run", script)
+        self.assertIn("nextest_junit_to_summary.py", script)
+        self.assertIn("/cvtest/tools/known_failures.py", script)
+        self.assertIn('"tool": "nextest"', script)
+        self.assertIn('data.setdefault("suites", []).append(entry)', script)
+
+
+if __name__ == "__main__":
+    unittest.main()

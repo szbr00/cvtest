@@ -16,12 +16,16 @@ xfstests and CVbench are planned (see "Roadmap").
 cvtest                     # CLI entrypoint (python3, stdlib only)
 cvdeploy/                  # P1 deploy lifecycle (manifest/cluster v1, run.json v2)
 schemas/                   # contract schemas: manifest/cluster v1, run v2
-docs/                      # deploy contract (D1) and compatibility matrix (D2)
+docs/                      # deploy contract (D1), compatibility (D2), container lane
 manifests/                 # P1 lane manifest (D3) + example deploy manifest
 lanes/lane-b.sh            # deploy -> suite -> teardown wrapper
 lanes/lane-b-stop.sh       # best-effort down, wired as the unit's ExecStopPost
+lanes/main_lane.py         # container lane, host half (checkout, docker, evidence)
+lanes/main_lane_container.sh # container half (build, deploy, nextest, teardown)
 systemd/                   # Lane B root oneshot unit and daily timer
 config/lane-b.env.example  # environment template for the root unit
+config/known-failures.txt  # nextest known-failure baseline for the container lane
+.github/workflows/container-nightly.yml # scheduled/dispatched container lane
 tests/                     # stdlib unittest suite (tests/run.sh)
 suites/<tool>/             # curated suite definitions, one directory per tool
   ltp/runtest/             #   LTP command files (installed into $LTP/runtest)
@@ -30,6 +34,11 @@ suites/<tool>/             # curated suite definitions, one directory per tool
   cvbench/                 #   (planned) scenario manifests
 tools/<tool>/              # pinned installers / wrappers (e.g. tools/ltp/install-ltp.sh)
 tools/smoke-stub.sh        # no-LTP deploy smoke with a stub cvtest suite
+tools/known_failures.py    # known-failure classifier for nextest summaries
+tools/render_run_summary.py # run.json -> Markdown for GITHUB_STEP_SUMMARY
+tools/render_public_report.py # run.json -> sanitized public Markdown
+tools/publish_public_report.py # dispatch the public report to test-reports
+tools/ensure-loose-tag-refs.sh # restore packed tag refs before a build
 suites/ci-*.txt            # lane manifests: one `tool:suite` per line
 ```
 
@@ -199,6 +208,24 @@ The scheduled path uses the root oneshot unit and daily timer in
 `config/lane-b.env.example` as the environment template. The unit's
 `ExecStopPost` runs `lanes/lane-b-stop.sh`, so a timeout kill or cancellation
 still releases the state lock and stops leftover processes/mounts.
+
+## Container lane (GitHub Actions)
+
+The nightly target is a single privileged container that runs `cargo nextest`,
+a scoped build of `core`+`fuse`, a `build_dir` FUSE deploy with one cvtest
+suite, and teardown, then writes one `run.json`. The GitHub workflow
+(`.github/workflows/container-nightly.yml`) triggers it manually or on a daily
+schedule (delivery repo only); a Markdown report goes to `GITHUB_STEP_SUMMARY`,
+a sanitized public report is written next to the run evidence, and the whole
+`runs/` tree is uploaded as an artifact. Publishing the sanitized report to
+`CurvineIO/test-reports` is gated by `PUBLISH_TEST_REPORTS`. Locally the same
+lane runs through `python3 lanes/main_lane.py` with docker access and `/dev/fuse`.
+
+See [docs/container-lane.md](docs/container-lane.md) for inputs, the image
+digest policy, cache/disk constraints, the artifact layout and failure
+semantics, and [docs/public-report.md](docs/public-report.md) for the public
+report contract and rollout. The Lane B/timer path below remains for release
+acceptance and manual deploy debugging.
 
 ## JSON contract
 
