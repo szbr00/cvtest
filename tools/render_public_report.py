@@ -803,8 +803,11 @@ def render(run, run_dir, profiles=None, baseline=None):
         ]
         expected = run.get("suites_expected")
         if isinstance(expected, list):
-            bullets.append("- Suites remaining: **%d**"
-                           % max(len(expected) - len(ltp_items), 0))
+            # One suite can run under two profiles, so remaining counts the
+            # planned suites that produced no row rather than the rows themselves.
+            done = {item["suite"] for item in ltp_items}
+            remaining = sum(1 for name in expected if name not in done)
+            bullets.append("- Suites remaining: **%d**" % max(remaining, 0))
         bullets.append("- Stats: **%d** passed / **%d** real failed / **%d** skipped / "
                        "**%d** report-consistency errors"
                        % (passed, real_failed, skipped, report_errors))

@@ -733,6 +733,18 @@ class PerformanceTest(unittest.TestCase):
         self.assertIn("- Suites remaining: **2**", text)
         self.assert_public(text)
 
+    def test_a_repeated_suite_does_not_consume_the_remaining_plan(self):
+        # Two profiles ran the same planned suite, so two rows are not two suites
+        # done: the unrun plan entry is still outstanding.
+        twice = [suite("ltp", "posix-cv-smoke", "passed",
+                       {"total": 53, "passed": 53, "failed": 0, "skipped": 0},
+                       result=LTP_OK)] * 2
+        self.build(suites=twice, expected=["ltp:posix-cv-smoke", "ltp:cv-metadata"])
+        text, meta = self.render()
+        self.assertIn("- Suites completed: **2**", text)
+        self.assertIn("- Suites remaining: **1**", text)
+        self.assert_public(text)
+
     def test_missing_performance_block_keeps_the_report_unchanged(self):
         self.build()
         text, meta = self.render()
