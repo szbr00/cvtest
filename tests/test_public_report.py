@@ -423,9 +423,45 @@ class PublisherTest(unittest.TestCase):
         self.assertEqual("curvine-container-report", data["event_type"])
         self.assertEqual("container-lane", data["client_payload"]["slug"])
         self.assertEqual(self.meta["date"], data["client_payload"]["date"])
+        self.assertEqual("release", data["client_payload"]["channel"])
         self.assertEqual(self.text, data["client_payload"]["content"])
         self.assertEqual("%s-container-lane.md" % self.meta["date"], filename)
         self.assertLessEqual(len(payload), pub.MAX_PAYLOAD_BYTES)
+
+    def test_probe_channel_is_tagged(self):
+        payload, _ = pub.build_payload(self.text, self.meta, "probe")
+        data = json.loads(payload.decode("utf-8"))
+        self.assertEqual("probe", data["client_payload"]["channel"])
+
+    def test_rejects_unknown_channel(self):
+        with self.assertRaises(ValueError):
+            pub.build_payload(self.text, self.meta, "staging")
+
+    def test_withdraw_payload_carries_no_content(self):
+        payload, filename = pub.build_withdraw_payload(self.meta, "probe")
+        data = json.loads(payload.decode("utf-8"))
+        self.assertEqual("curvine-container-report-withdraw", data["event_type"])
+        self.assertEqual("probe", data["client_payload"]["channel"])
+        self.assertNotIn("content", data["client_payload"])
+        self.assertEqual("%s-container-lane.md" % self.meta["date"], filename)
+
+    def test_withdraw_dry_run_needs_only_meta(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            code = pub.main(["--meta", self.meta_path, "--withdraw", "--dry-run"])
+        self.assertEqual(0, code)
+
+    def test_repo_and_channel_come_from_environment(self):
+        proc = mock.Mock(returncode=0, stdout=b"", stderr=b"")
+        env = {"GH_TOKEN": "t", "TEST_REPORTS_REPO": "szbr00/test-reports",
+               "TEST_REPORTS_CHANNEL": "probe"}
+        with mock.patch.object(pub.shutil, "which", return_value="/usr/bin/gh"), \
+             mock.patch.object(pub.subprocess, "run", return_value=proc) as run, \
+             mock.patch.dict(os.environ, env, clear=True):
+            code = pub.main(["--report", self.report, "--meta", self.meta_path])
+        self.assertEqual(0, code)
+        self.assertIn("repos/szbr00/test-reports/dispatches", run.call_args.args[0])
+        sent = json.loads(run.call_args.kwargs["input"].decode("utf-8"))
+        self.assertEqual("probe", sent["client_payload"]["channel"])
 
     def test_rejects_wrong_slug(self):
         meta = dict(self.meta, slug="full-chain")
@@ -445,7 +481,7 @@ class PublisherTest(unittest.TestCase):
         proc = mock.Mock(returncode=0, stdout=b"", stderr=b"")
         with mock.patch.object(pub.shutil, "which", return_value="/usr/bin/gh"), \
              mock.patch.object(pub.subprocess, "run", return_value=proc) as run, \
-             mock.patch.dict(os.environ, {"GH_TOKEN": "secret-token"}):
+             mock.patch.dict(os.environ, {"GH_TOKEN": "secret-token"}, clear=True):
             code = pub.main(["--report", self.report, "--meta", self.meta_path])
         self.assertEqual(0, code)
         self.assertEqual("secret-token", run.call_args.kwargs["env"]["GH_TOKEN"])

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Dispatch a validated public report to CurvineIO/test-reports.
+"""Dispatch a validated public report to the test-reports repository.
 
 The report and metadata are produced by tools/render_public_report.py. This
 script only forwards the sanitized Markdown; it never uploads run.json, logs,
 paths, or credentials. The receiving repository owns the write permission.
+TEST_REPORTS_REPO and TEST_REPORTS_CHANNEL set the destination defaults; the
+probe channel is written to a directory Hugo never renders, and --withdraw
+asks the receiver to delete a report dispatched by mistake.
 """
 
 import argparse
@@ -20,6 +23,8 @@ import render_public_report as report  # noqa: E402
 
 MAX_PAYLOAD_BYTES = 60000
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+CHANNELS = ("release", "probe")
+WITHDRAW_EVENT = report.EVENT_TYPE + "-withdraw"
 
 
 def _read(path):
@@ -27,7 +32,9 @@ def _read(path):
         return handle.read()
 
 
-def build_payload(text, meta):
+def _identity(meta, channel):
+    if channel not in CHANNELS:
+        raise ValueError("channel must be one of %s" % ", ".join(CHANNELS))
     if not isinstance(meta, dict):
         raise ValueError("metadata is not an object")
     date = meta.get("date")
@@ -39,19 +46,42 @@ def build_payload(text, meta):
     expected = "%s-%s.md" % (date, report.SLUG)
     if meta.get("filename") != expected:
         raise ValueError("metadata filename must be %s" % expected)
+    return date, expected
+
+
+def _encode(payload):
+    encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    if len(encoded) > MAX_PAYLOAD_BYTES:
+        raise ValueError("payload is %d bytes, above the %d byte limit"
+                         % (len(encoded), MAX_PAYLOAD_BYTES))
+    return encoded
+
+
+def build_payload(text, meta, channel="release"):
+    date, expected = _identity(meta, channel)
     payload = {
         "event_type": report.EVENT_TYPE,
         "client_payload": {
             "date": date,
             "slug": report.SLUG,
+            "channel": channel,
             "content": text,
         },
     }
-    encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
-    if len(encoded) > MAX_PAYLOAD_BYTES:
-        raise ValueError("payload is %d bytes, above the %d byte limit"
-                         % (len(encoded), MAX_PAYLOAD_BYTES))
-    return encoded, expected
+    return _encode(payload), expected
+
+
+def build_withdraw_payload(meta, channel="release"):
+    date, expected = _identity(meta, channel)
+    payload = {
+        "event_type": WITHDRAW_EVENT,
+        "client_payload": {
+            "date": date,
+            "slug": report.SLUG,
+            "channel": channel,
+        },
+    }
+    return _encode(payload), expected
 
 
 def dispatch(repo, payload, token):
@@ -71,9 +101,15 @@ def dispatch(repo, payload, token):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--report", required=True)
+    parser.add_argument("--report")
     parser.add_argument("--meta", required=True)
-    parser.add_argument("--repo", default="CurvineIO/test-reports")
+    parser.add_argument("--repo",
+                        default=os.environ.get("TEST_REPORTS_REPO", "CurvineIO/test-reports"))
+    parser.add_argument("--channel", default=os.environ.get("TEST_REPORTS_CHANNEL", "release"),
+                        choices=CHANNELS,
+                        help="probe lands in content/_probe, which Hugo never renders")
+    parser.add_argument("--withdraw", action="store_true",
+                        help="ask the receiving repository to delete this report")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
@@ -81,25 +117,43 @@ def main(argv=None):
         print("repo must be owner/name", file=sys.stderr)
         return 2
     try:
-        text = _read(args.report)
         meta = json.loads(_read(args.meta))
     except (OSError, ValueError) as exc:
         print("cannot read report inputs: %s" % exc, file=sys.stderr)
         return 2
-    errors = report.validate_document(text, meta.get("date") if isinstance(meta, dict) else None)
-    if errors:
-        for error in errors:
-            print("invalid report: %s" % error, file=sys.stderr)
-        return 2
-    try:
-        payload, filename = build_payload(text, meta)
-    except ValueError as exc:
-        print("cannot build payload: %s" % exc, file=sys.stderr)
-        return 2
+
+    if args.withdraw:
+        event = WITHDRAW_EVENT
+        try:
+            payload, filename = build_withdraw_payload(meta, args.channel)
+        except ValueError as exc:
+            print("cannot build payload: %s" % exc, file=sys.stderr)
+            return 2
+    else:
+        event = report.EVENT_TYPE
+        if not args.report:
+            print("--report is required unless --withdraw is set", file=sys.stderr)
+            return 2
+        try:
+            text = _read(args.report)
+        except OSError as exc:
+            print("cannot read report inputs: %s" % exc, file=sys.stderr)
+            return 2
+        errors = report.validate_document(
+            text, meta.get("date") if isinstance(meta, dict) else None)
+        if errors:
+            for error in errors:
+                print("invalid report: %s" % error, file=sys.stderr)
+            return 2
+        try:
+            payload, filename = build_payload(text, meta, args.channel)
+        except ValueError as exc:
+            print("cannot build payload: %s" % exc, file=sys.stderr)
+            return 2
 
     if args.dry_run:
-        print("would dispatch %s to %s (%d bytes, event %s)"
-              % (filename, args.repo, len(payload), report.EVENT_TYPE))
+        print("would dispatch %s to %s (%d bytes, event %s, channel %s)"
+              % (filename, args.repo, len(payload), event, args.channel))
         return 0
     if not shutil.which("gh"):
         print("gh is required to dispatch the report", file=sys.stderr)
@@ -113,7 +167,7 @@ def main(argv=None):
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    print("dispatched %s to %s (%d bytes)" % (filename, args.repo, len(payload)))
+    print("dispatched %s to %s (%d bytes, event %s)" % (filename, args.repo, len(payload), event))
     return 0
 
 
