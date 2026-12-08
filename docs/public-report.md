@@ -13,9 +13,10 @@ run.json + suite result files
      -> runs/public-report.md      (strict public Markdown)
      -> runs/public-report.json    (date, slug, filename, verdict, bytes)
   -> tools/publish_public_report.py
-     -> repository_dispatch to CurvineIO/test-reports
+     -> repository_dispatch to $TEST_REPORTS_REPO
         -> .github/workflows/ingest-report.yml
-           -> content/reports/YYYY-MM-DD-container-lane.md
+           -> content/reports/YYYY-MM-DD-container-lane.md      (channel release)
+           -> content/_probe/YYYY-MM-DD-container-lane.md       (channel probe)
               -> existing pages.yml builds and deploys the site
 ```
 
@@ -25,12 +26,29 @@ opt-in:
 | Gate | Meaning |
 | --- | --- |
 | `vars.PUBLISH_TEST_REPORTS == 'true'` | Repository variable in the cvtest repo |
+| `vars.TEST_REPORTS_REPO` | Destination repository; defaults to `szbr00/test-reports` (staging) while the chain is being rolled out, `CurvineIO/test-reports` once accepted |
+| `vars.TEST_REPORTS_CHANNEL` | `probe` (default) writes under `content/_probe`, which Hugo never renders; `release` writes the public listing |
 | `schedule` event | Scheduled runs publish automatically when the gate is on |
 | `workflow_dispatch` + `publish: true` | Manual runs publish only when asked |
-| `secrets.TEST_REPORTS_DISPATCH_TOKEN` | Fine-grained token with **Contents: read and write** on `CurvineIO/test-reports`; `repository_dispatch` requires contents write |
+| `secrets.TEST_REPORTS_DISPATCH_TOKEN` | Fine-grained token with **Contents: read and write** on the destination repository; `repository_dispatch` requires contents write |
 
 A classic PAT would need the `repo` scope. The receiving repository commits with
 its own `GITHUB_TOKEN`; cvtest never gets direct write access to the public site.
+
+## Rollout and withdrawal
+
+Landing happens against the staging repository (`szbr00/test-reports`, Pages at
+`https://szbr00.github.io/test-reports/`) with the `probe` channel, so no
+informal report ever reaches the published listing. Promotion is a variable
+change: destination to `CurvineIO/test-reports` and channel to `release`.
+
+If a report does land by mistake, `workflow_dispatch` with `withdraw: true` and
+`withdraw_date: YYYY-MM-DD` runs the `report-ops` job, which dispatches
+`curvine-container-report-withdraw`; the receiving workflow deletes that file and
+Pages rebuilds. This removes the post, not the git history, so anything
+un-sanitized must be handled as a history rewrite instead — and the lane never
+uploads unsanitized content in the first place. The receiving repository prunes
+probe posts after 3 days and release posts after 30.
 
 ## Report contract
 
@@ -106,30 +124,45 @@ Exercise the dispatch payload without network access:
 python3 tools/publish_public_report.py \
   --report /tmp/public-report.md \
   --meta /tmp/public-report.json \
+  --channel probe \
   --dry-run
+```
+
+Ask the destination repository to delete a report it already accepted:
+
+```bash
+python3 tools/publish_public_report.py \
+  --meta /tmp/public-report.json --withdraw \
+  --repo szbr00/test-reports --channel probe
 ```
 
 ## Receiving workflow
 
-`CurvineIO/test-reports` owns
+`CurvineIO/test-reports` (and the staging fork) owns
 `.github/workflows/ingest-report.yml`. It:
 
-1. accepts `repository_dispatch` type `curvine-container-report`;
-2. validates `date`, `slug`, size, front matter, tables and redaction rules;
-3. writes `content/reports/YYYY-MM-DD-container-lane.md` (overwriting the same
-   day on rerun);
+1. accepts `repository_dispatch` types `curvine-container-report` and
+   `curvine-container-report-withdraw`;
+2. validates `date`, `slug`, `channel`, size, front matter, tables and redaction
+   rules;
+3. writes `content/reports/YYYY-MM-DD-container-lane.md` for the `release`
+   channel, or `content/_probe/YYYY-MM-DD-container-lane.md` for `probe`
+   (overwriting the same day on rerun);
 4. commits and pushes with its own token, which triggers the existing Pages
    build.
 
-Posts older than 30 days are pruned by the site's existing deploy workflow.
+Posts older than 30 days are pruned by the site's existing deploy workflow;
+probe posts are pruned after 3 days.
 
 ## First rollout
 
 1. Merge the generator and workflow steps with `PUBLISH_TEST_REPORTS` unset.
 2. Run one hosted lane and inspect `runs/public-report.md` in the artifact.
-3. Add the receiving workflow and run its validator locally against the
-   generated file.
-4. Set `PUBLISH_TEST_REPORTS=true` and `TEST_REPORTS_DISPATCH_TOKEN` only after
-   the Hugo build succeeds.
-5. Verify the published URL returns 200 and that the 30-day prune does not
-   remove unrelated reports.
+3. Add the receiving workflow to the staging fork and run its validator locally
+   against the generated file.
+4. Set `PUBLISH_TEST_REPORTS=true`, `TEST_REPORTS_REPO=szbr00/test-reports`,
+   `TEST_REPORTS_CHANNEL=probe` and `TEST_REPORTS_DISPATCH_TOKEN`; confirm a
+   probe post is committed but never rendered.
+5. Switch the two variables to `CurvineIO/test-reports` / `release` only after
+   the Hugo build succeeds, then verify the published URL returns 200 and that
+   the prune steps remove only their own retention window.
