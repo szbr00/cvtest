@@ -90,10 +90,23 @@ class BuildProvenanceTest(unittest.TestCase):
             {
                 "commit": "dec55ca3" + "0" * 32,
                 "image": "img@sha256:" + "b" * 64,
+                "image_kind": "digest",
                 "toolchain": "rustc test",
                 "package_version": "main-dec55ca3",
             },
         )
+
+    def test_local_image_id_is_marked_local(self):
+        data = {
+            "artifact": {"version": "main-dec55ca3"},
+            "build": {
+                "commit": "dec55ca3" + "0" * 32,
+                "image": "sha256:" + "c" * 64,
+                "toolchain": "rustc test",
+                "dirty": False,
+            },
+        }
+        self.assertEqual(runner._build_provenance(data)["image_kind"], "local")
 
     def test_release_manifest_has_no_provenance(self):
         self.assertIsNone(runner._build_provenance({"artifact": {"version": "0.6.1-alpha"}}))
@@ -108,6 +121,9 @@ class ExitCodeTest(unittest.TestCase):
 
     def test_passed(self):
         self.assertEqual(runner.exit_code(self._result("passed")), 0)
+
+    def test_known_failures_are_green(self):
+        self.assertEqual(runner.exit_code(self._result("known_failures")), 0)
 
     def test_preflight_is_environment_error(self):
         self.assertEqual(
@@ -171,7 +187,7 @@ class RecordBuildFailureTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_writes_schema_v2_build_failed_evidence(self):
+    def test_writes_schema_v3_build_failed_evidence(self):
         build_log = os.path.join(self.tmp, "build.log")
         with open(build_log, "w", encoding="utf-8") as handle:
             handle.write("error: linker failed\n")
@@ -192,7 +208,7 @@ class RecordBuildFailureTest(unittest.TestCase):
         )
 
         self.assertEqual(code, 1)
-        self.assertEqual(result["schema_version"], 2)
+        self.assertEqual(result["schema_version"], 3)
         self.assertEqual(result["status"], "build_failed")
         self.assertEqual(result["deploy"], [])
         self.assertEqual(result["suites"], [])
@@ -204,6 +220,7 @@ class RecordBuildFailureTest(unittest.TestCase):
         self.assertEqual(result["cleanup"]["mounts_left"], 0)
         self.assertEqual(result["build"]["exit_code"], 101)
         self.assertEqual(result["build"]["package_version"], "main-dec55ca3")
+        self.assertEqual(result["build"]["image_kind"], "digest")
         self.assertIn(os.path.join("logs", "build.log"), result["artifacts"])
         self.assertIn("build-version", result["artifacts"])
         on_disk = os.path.join(run_dir, "run.json")
@@ -212,6 +229,16 @@ class RecordBuildFailureTest(unittest.TestCase):
             self.assertEqual(json.load(handle)["status"], "build_failed")
         self.assertTrue(os.path.isfile(os.path.join(run_dir, "logs", "build.log")))
         self.assertTrue(os.path.isfile(os.path.join(run_dir, "build-version")))
+
+    def test_local_image_id_is_marked_local(self):
+        data = json.load(open(self.manifest_path, encoding="utf-8"))
+        data["build"]["image"] = "sha256:" + "c" * 64
+        with open(self.manifest_path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        _code, result, _run_dir = runner.record_build_failure(
+            self.manifest_path, self.run_dir
+        )
+        self.assertEqual(result["build"]["image_kind"], "local")
 
     def test_rejects_non_build_manifest(self):
         data = json.load(open(self.manifest_path, encoding="utf-8"))
@@ -346,7 +373,7 @@ class RunnerFlowTest(unittest.TestCase):
         os.chmod(path, 0o755)
         return path
 
-    def _run(self, code, up_error=None, down_error=None, keep_cluster=False, cleanup=None):
+    def _run(self, code, up_error=None, down_error=None, keep_cluster=False, cleanup=None, run_id=None):
         data = self._manifest()
         ports = {
             "master_rpc": 18995,
@@ -389,6 +416,7 @@ class RunnerFlowTest(unittest.TestCase):
                 cvtest_bin=stub,
                 runs_dir=self.runs,
                 keep_cluster=keep_cluster,
+                run_id=run_id,
             )
         return result, data
 
@@ -397,7 +425,7 @@ class RunnerFlowTest(unittest.TestCase):
             0, up_error=lifecycle.DeployFailure("readiness", "startup_timeout", "boom")
         )
         self.assertEqual(code, 1)
-        self.assertEqual(result["schema_version"], 2)
+        self.assertEqual(result["schema_version"], 3)
         self.assertEqual(result["status"], "deploy_failed")
         self.assertEqual(
             result["failure_attribution"],
@@ -434,6 +462,17 @@ class RunnerFlowTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["failure_attribution"]["reason"], "suite_failed")
+
+    def test_host_run_id_names_the_run_directory(self):
+        (code, result, run_dir), _ = self._run(0, run_id="20261207_000000-p1-main")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["run_id"], "20261207_000000-p1-main")
+        self.assertEqual(run_dir, os.path.join(self.runs, "20261207_000000-p1-main"))
+        self.assertTrue(os.path.isfile(os.path.join(run_dir, "run.json")))
+
+    def test_invalid_run_id_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self._run(0, run_id="../escape")
 
     def test_keep_cluster_skips_teardown(self):
         (code, result, _), data = self._run(

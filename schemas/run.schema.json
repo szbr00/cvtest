@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "cvtest run result (schema_version 2)",
-  "description": "One manifest-level aggregation per deploy+suite run. v2 adds build provenance and status=build_failed; readers must continue to accept v1.",
+  "title": "cvtest run result (schema_version 3)",
+  "description": "One manifest-level aggregation per deploy+suite+build run. v2 adds build provenance and status=build_failed; v3 adds status=known_failures, local build images, the lane block and per-suite failure classification. Readers must continue to accept v1 and v2.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "run_id", "started_at", "finished_at", "status", "host", "deploy", "suites", "failure_attribution", "cleanup", "artifacts"],
   "properties": {
-    "schema_version": { "enum": [1, 2] },
+    "schema_version": { "enum": [1, 2, 3] },
     "run_id": {
       "type": "string",
       "pattern": "^[A-Za-z0-9._-]{1,64}$"
@@ -14,8 +14,19 @@
     "started_at": { "type": "string", "format": "date-time" },
     "finished_at": { "type": "string", "format": "date-time" },
     "status": {
-      "enum": ["passed", "failed", "deploy_failed", "build_failed", "aborted"],
-      "description": "passed: every suite passed; failed: tests failed; deploy_failed: cluster never became usable; build_failed: build produced no usable dist, so deploy/suites were not attempted; aborted: cancelled before completion."
+      "enum": ["passed", "known_failures", "failed", "deploy_failed", "build_failed", "aborted"],
+      "description": "passed: every suite passed; known_failures: only baseline-listed test failures (lane exits 0); failed: at least one failure outside the baseline, or the test harness itself failed; deploy_failed: cluster never became usable; build_failed: build produced no usable dist, so deploy/suites were not attempted; aborted: cancelled before completion."
+    },
+    "lane": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "host_run_id"],
+      "description": "Private container-lane identity; never copied into the public report.",
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+        "host_run_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+        "workflow_run_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" }
+      }
     },
     "host": {
       "type": "object",
@@ -37,7 +48,8 @@
       "description": "Build provenance copied from the manifest; required when status=build_failed.",
       "properties": {
         "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
-        "image": { "type": "string", "pattern": "^[^@\\s]+@sha256:[0-9a-f]{64}$" },
+        "image": { "type": "string", "pattern": "^(?:[^@\\s]+@sha256:[0-9a-f]{64}|sha256:[0-9a-f]{64})$" },
+        "image_kind": { "enum": ["digest", "local"] },
         "toolchain": { "type": "string", "minLength": 1 },
         "package_version": { "type": "string", "minLength": 1 },
         "started_at": { "type": "string", "format": "date-time" },
@@ -83,7 +95,18 @@
             }
           },
           "success_rate": { "type": "number", "minimum": 0, "maximum": 1 },
-          "duration_ms": { "type": "integer", "minimum": 0 }
+          "duration_ms": { "type": "integer", "minimum": 0 },
+          "classification": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["known", "new", "stale"],
+            "description": "Failure classification against the known-failure baseline (v3).",
+            "properties": {
+              "known": { "type": "integer", "minimum": 0 },
+              "new": { "type": "integer", "minimum": 0 },
+              "stale": { "type": "integer", "minimum": 0 }
+            }
+          }
         }
       }
     },
@@ -95,7 +118,7 @@
           "additionalProperties": false,
           "required": ["phase", "reason", "message"],
           "properties": {
-            "phase": { "enum": ["preflight", "build", "artifact", "deploy", "readiness", "suite", "teardown"] },
+            "phase": { "enum": ["preflight", "build", "artifact", "deploy", "readiness", "suite", "tests", "teardown"] },
             "reason": {
               "enum": [
                 "host_unsupported",
@@ -120,6 +143,8 @@
                 "data_path_unavailable",
                 "suite_failed",
                 "suite_aborted",
+                "test_failures",
+                "test_harness_failed",
                 "stop_timeout",
                 "umount_failed",
                 "cleanup_incomplete"
@@ -151,7 +176,7 @@
   "allOf": [
     {
       "if": {
-        "properties": { "status": { "enum": ["failed", "deploy_failed", "build_failed", "aborted"] } },
+        "properties": { "status": { "enum": ["deploy_failed", "build_failed", "aborted"] } },
         "required": ["status"]
       },
       "then": { "properties": { "failure_attribution": { "type": "object" } } }
@@ -162,6 +187,20 @@
         "required": ["status"]
       },
       "then": { "required": ["build"] }
+    },
+    {
+      "if": {
+        "properties": { "build": { "properties": { "image": { "pattern": "^sha256:" } }, "required": ["image"] } },
+        "required": ["build"]
+      },
+      "then": {
+        "properties": {
+          "build": {
+            "required": ["image_kind"],
+            "properties": { "image_kind": { "const": "local" } }
+          }
+        }
+      }
     }
   ],
   "$defs": {

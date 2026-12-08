@@ -14,17 +14,20 @@ import time
 from . import contract, lifecycle, manifest as manifest_mod
 from .result import atomic_write_json, now_iso
 
-RUN_SCHEMA_VERSION = 2
+RUN_SCHEMA_VERSION = 3
 BUILD_FAILURE_REASONS = ("build_failed", "build_dir_missing", "build_version_unreadable")
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 def _build_provenance(data):
     build = data.get("build")
     if not build:
         return None
+    image = build["image"]
     return {
         "commit": build["commit"],
-        "image": build["image"],
+        "image": image,
+        "image_kind": "local" if image.startswith("sha256:") else "digest",
         "toolchain": build["toolchain"],
         "package_version": data["artifact"]["version"],
     }
@@ -156,7 +159,13 @@ def _suite_stats(json_path):
     return counts, rate
 
 
-def _run_dir(runs_dir, instance_id):
+def _run_dir(runs_dir, instance_id, run_id=None):
+    if run_id is not None:
+        if not RUN_ID_RE.match(run_id):
+            raise ValueError("run_id must match [A-Za-z0-9._-]{1,64}")
+        run_dir = os.path.join(runs_dir, run_id)
+        os.makedirs(run_dir, exist_ok=True)
+        return run_id, run_dir
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     run_id = "%s-%s" % (stamp, instance_id)
     base = run_dir = os.path.join(runs_dir, run_id)
@@ -200,19 +209,22 @@ def _rotate_service_logs(logs_dir, archived, log):
             log("cannot truncate %s: %s" % (path, exc))
 
 
-def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=False, log=None):
+def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=False,
+        log=None, run_id=None):
     """Deploy, execute one suite, tear down, and write run.json.
 
     Raises manifest.ManifestError for an invalid manifest; every later problem is
-    folded into run.json so the evidence survives.
+    folded into run.json so the evidence survives. `run_id` lets the caller own
+    the run directory name (the container lane does) so the host directory and
+    the run.json identity match.
     """
     data, ports = manifest_mod.load(manifest_path)
     base = runs_dir or os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runs"
     )
-    run_id, run_dir = _run_dir(base, data["instance"]["id"])
+    run_id, run_dir = _run_dir(base, data["instance"]["id"], run_id)
     logs_dir = os.path.join(run_dir, "logs")
-    os.makedirs(logs_dir)
+    os.makedirs(logs_dir, exist_ok=True)
     deploy_log = os.path.join(logs_dir, "deploy.log")
     open(deploy_log, "a", encoding="utf-8").close()
     log = log or lifecycle._Log(deploy_log)
@@ -408,7 +420,7 @@ def record_build_failure(
 
 
 def exit_code(result):
-    if result["status"] == "passed":
+    if result["status"] in ("passed", "known_failures"):
         return 0
     if result["status"] == "build_failed":
         return 1

@@ -45,8 +45,24 @@ class RunSchemaTest(unittest.TestCase):
     def setUp(self):
         self.schema = load("run.schema.json")
 
-    def test_reads_v1_and_writes_v2(self):
-        self.assertEqual(self.schema["properties"]["schema_version"]["enum"], [1, 2])
+    def test_reads_old_versions_and_writes_v3(self):
+        self.assertEqual(self.schema["properties"]["schema_version"]["enum"], [1, 2, 3])
+
+    def test_known_failures_status_and_tests_attribution(self):
+        props = self.schema["properties"]
+        self.assertIn("known_failures", props["status"]["enum"])
+        attribution = props["failure_attribution"]["oneOf"][1]
+        self.assertIn("tests", attribution["properties"]["phase"]["enum"])
+        reasons = attribution["properties"]["reason"]["enum"]
+        for reason in ("test_failures", "test_harness_failed"):
+            self.assertIn(reason, reasons)
+        self.assertIn("lane", props)
+
+    def test_local_image_id_is_allowed(self):
+        image = self.schema["properties"]["build"]["properties"]["image"]
+        self.assertIn("sha256:[0-9a-f]{64}", image["pattern"])
+        kinds = self.schema["properties"]["build"]["properties"]["image_kind"]["enum"]
+        self.assertEqual(kinds, ["digest", "local"])
 
     def test_build_failed_status_and_attribution(self):
         props = self.schema["properties"]
