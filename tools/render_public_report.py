@@ -29,7 +29,7 @@ SAFE_TOOL_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 SAFE_CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
 SAFE_WORD_RE = re.compile(r"^[a-z][a-z_]{0,63}$")
 
-DEPLOY_PHASES = ("preflight", "build", "artifact", "deploy", "readiness", "suite", "teardown")
+DEPLOY_PHASES = ("preflight", "build", "artifact", "deploy", "readiness", "suite", "tests", "teardown")
 DEPLOY_STATUS = {"passed": "PASS", "failed": "FAIL", "skipped": "SKIPPED"}
 SUITE_STATUS = {"passed": "PASS", "failed": "FAIL", "skipped": "SKIPPED"}
 
@@ -224,10 +224,17 @@ def compute_verdict(run, details):
         return "NO-GO", new_total, known_total
     if not cleanup_ok:
         return "NO-GO", new_total, known_total
+    if any(item["status"] == "FAIL" and
+           (item["new"] is None or (item["known"] or 0) == 0) for item in details):
+        return "NO-GO", new_total, known_total
     if status == "passed":
+        if not details:
+            return "NO-GO", new_total, known_total
         return "GO", new_total, known_total
     if status == "known_failures":
-        return "GO", new_total, known_total
+        if details and new_total == 0:
+            return "GO", new_total, known_total
+        return "NO-GO", new_total, known_total
     if status == "failed":
         if classified and new_total == 0 and known_total > 0:
             return "GO", new_total, known_total
@@ -294,9 +301,11 @@ def render(run, run_dir):
     build_actual = "failed" if status == "build_failed" else (
         "completed" if run.get("build") or run.get("suites") else "not recorded")
     suite_ok = suite_total > 0 and all(
-        item["status"] in ("PASS", "SKIPPED") or item["new"] == 0 for item in details)
-    new_ok = new_total == 0 and (
-        status == "passed" or (all(item["new"] is not None for item in details) and known_total > 0))
+        item["status"] in ("PASS", "SKIPPED")
+        or (item["new"] == 0 and (item["known"] or 0) > 0) for item in details)
+    new_ok = new_total == 0 and not any(
+        item["status"] == "FAIL" and
+        (item["new"] is None or (item["known"] or 0) == 0) for item in details)
     cleanup_ok = processes_left == 0 and mounts_left == 0
 
     quality_rows = [
@@ -463,7 +472,9 @@ def render(run, run_dir):
         lines.append("The nightly lane reruns automatically. Keep the baseline under review.")
     else:
         lines.append("Fix the failures and rerun the lane; do not publish a GO decision.")
-    lines.append("")
+    lines += ["", "## Publication note", "",
+              "This public report contains only sanitized test outcomes. Private execution evidence remains internal.",
+              ""]
 
     text = "\n".join(lines)
     meta = {

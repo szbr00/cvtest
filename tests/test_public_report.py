@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FIXTURES = os.path.join(ROOT, "tests", "fixtures")
 
 
 def load(name, path):
@@ -168,6 +169,7 @@ class RenderTest(unittest.TestCase):
         self.assertIn("tags: [container-lane, daily, go]", text)
         self.assertIn("| ltp:posix-cv-smoke | PASS | 53 | 53 | 0 | 0 | - | - | 9.3s |", text)
         self.assertNotIn("## Failures and attribution", text)
+        self.assertIn("## Publication note", text)
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
         self.assertLessEqual(meta["bytes"], rpr.MAX_BYTES)
@@ -206,6 +208,75 @@ class RenderTest(unittest.TestCase):
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 
+    def test_known_only_nextest_with_passing_ltp_is_go(self):
+        run_dir, run = make_run(self.tmp, status="failed", suites=[
+            suite("ltp", "posix-cv-smoke", "passed",
+                  {"total": 53, "passed": 53, "failed": 0, "skipped": 0}, result=LTP_OK),
+            suite("nextest", "ci-no-ufs", "failed",
+                  {"total": 4020, "passed": 4008, "failed": 12, "skipped": 0},
+                  result=NEXTEST_KNOWN_ONLY, classified=classified(12, 0),
+                  duration_ms=1922830),
+        ])
+        text, meta = self.render(run_dir, run)
+        self.assertEqual("GO", meta["verdict"])
+        self.assertIn("| New regressions | No failures outside the known baseline | 0 new failures | PASS |",
+                      text)
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+        self.assert_public(text)
+
+    def test_unclassified_failure_is_no_go_even_with_known_suite(self):
+        run_dir, run = make_run(self.tmp, status="failed", suites=[
+            suite("ltp", "posix-cv-smoke", "failed",
+                  {"total": 53, "passed": 52, "failed": 1, "skipped": 0},
+                  result=LTP_FAIL),
+            suite("nextest", "ci-no-ufs", "failed",
+                  {"total": 4020, "passed": 4008, "failed": 12, "skipped": 0},
+                  result=NEXTEST_KNOWN_ONLY, classified=classified(12, 0),
+                  duration_ms=1922830),
+        ])
+        text, meta = self.render(run_dir, run)
+        self.assertEqual("NO-GO", meta["verdict"])
+        self.assertIn("| New regressions | No failures outside the known baseline | 0 new failures | FAIL |",
+                      text)
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+        self.assert_public(text)
+
+    def test_zero_known_failure_classification_is_no_go(self):
+        run_dir, run = make_run(self.tmp, status="failed", suites=[
+            suite("ltp", "posix-cv-smoke", "failed",
+                  {"total": 53, "passed": 52, "failed": 1, "skipped": 0},
+                  result=LTP_FAIL, classified=classified(0, 0)),
+            suite("nextest", "ci-no-ufs", "failed",
+                  {"total": 4020, "passed": 4008, "failed": 12, "skipped": 0},
+                  result=NEXTEST_KNOWN_ONLY, classified=classified(12, 0),
+                  duration_ms=1922830),
+        ])
+        text, meta = self.render(run_dir, run)
+        self.assertEqual("NO-GO", meta["verdict"])
+        self.assertIn("| New regressions | No failures outside the known baseline | 0 new failures | FAIL |",
+                      text)
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+        self.assert_public(text)
+
+    def test_real_v3_fixture_renders_go(self):
+        run_dir = os.path.join(self.tmp, "20261208_095727-p1-main")
+        suite_dir = os.path.join(run_dir, "suites", "nextest_ci-no-ufs")
+        os.makedirs(suite_dir)
+        shutil.copy(os.path.join(FIXTURES, "run-v3-known-failures.json"),
+                    os.path.join(run_dir, "run.json"))
+        shutil.copy(os.path.join(FIXTURES, "nextest-result-v3.json"),
+                    os.path.join(suite_dir, "result.json"))
+        shutil.copy(os.path.join(FIXTURES, "known-failures-v3.json"),
+                    os.path.join(suite_dir, "known_failures.json"))
+        with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
+            run = json.load(handle)
+        text, meta = self.render(run_dir, run)
+        self.assertEqual("GO", meta["verdict"])
+        self.assertIn("**11** known failures", text)
+        self.assertIn("| New regressions | No failures outside the known baseline | 0 new failures | PASS |", text)
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+        self.assert_public(text)
+
     def test_build_failure_is_no_go_and_hides_message(self):
         run_dir, run = make_run(
             self.tmp, status="build_failed", suites=[], deploy=[],
@@ -232,6 +303,23 @@ class RenderTest(unittest.TestCase):
         self.assertIn("Phase: **readiness**. Reason: **readiness_timeout**.", text)
         self.assertNotIn("/var/lib", text)
         self.assertNotIn("192.168.1.4", text)
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+        self.assert_public(text)
+
+    def test_tests_phase_attribution_is_rendered(self):
+        run_dir, run = make_run(
+            self.tmp, status="failed", suites=[
+                suite("nextest", "ci-no-ufs", "failed",
+                      {"total": 4020, "passed": 4008, "failed": 12, "skipped": 0},
+                      result=NEXTEST_FAILED, classified=classified(11, 1)),
+            ],
+            attribution={"phase": "tests", "reason": "test_failures",
+                         "message": "nextest: /data/x 10.0.0.1"})
+        text, meta = self.render(run_dir, run)
+        self.assertEqual("NO-GO", meta["verdict"])
+        self.assertIn("Phase: **tests**. Reason: **test_failures**.", text)
+        self.assertIn("failed in the **tests** phase", text)
+        self.assertNotIn("/data/x", text)
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 

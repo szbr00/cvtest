@@ -20,10 +20,11 @@ RUN = {
     "build": {
         "commit": "a" * 40,
         "image": "curvine/curvine-tests@sha256:" + "b" * 64,
+        "image_kind": "digest",
         "toolchain": "rustc 1.98.1",
+        "package_version": "main-dec55ca3",
     },
-    "artifact": {"version": "main-dec55ca3"},
-    "instance": {"id": "gha-main"},
+    "lane": {"name": "main-lane", "host_run_id": "20261208_000000-gha-main"},
     "deploy": [
         {"name": "preflight", "status": "passed", "duration_ms": 1200, "reason": None},
     ],
@@ -67,6 +68,13 @@ class RenderTest(unittest.TestCase):
             text,
         )
         self.assertIn("- processes_left: 0", text)
+        self.assertIn("20261208_000000-gha-main", text)
+
+    def test_known_failures_is_a_pass_verdict(self):
+        data = dict(RUN, status="known_failures")
+        text = render.render(data, self.run_json)
+        self.assertIn("## CV container lane: PASSED (known failures)", text)
+        self.assertIn("| known_failures |", text)
 
     def test_attribution_is_rendered(self):
         data = dict(RUN, status="aborted",
@@ -76,6 +84,14 @@ class RenderTest(unittest.TestCase):
         self.assertIn("### Failure attribution", text)
         self.assertIn("`suite_aborted`", text)
         self.assertIn("cvtest exited 2", text)
+
+    def test_find_run_json_prefers_build_failure(self):
+        run_root = os.path.join(self.tmp, "runs", "20261208_000000-gha-main")
+        failure = os.path.join(run_root, "build-failure", "run.json")
+        os.makedirs(os.path.dirname(failure))
+        with open(failure, "w", encoding="utf-8") as handle:
+            json.dump({"status": "build_failed"}, handle)
+        self.assertEqual(render.find_run_json(os.path.join(self.tmp, "runs")), failure)
 
     def test_find_run_json_picks_newest(self):
         other = os.path.join(self.tmp, "other")

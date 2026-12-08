@@ -11,8 +11,6 @@ import json
 import os
 import sys
 
-FAILED_STATUSES = ("build_failed", "deploy_failed", "failed", "aborted")
-
 
 def load_run(path):
     with open(path, "r", encoding="utf-8") as handle:
@@ -20,16 +18,21 @@ def load_run(path):
 
 
 def find_run_json(root):
-    """Prefer the newest run.json under `root`, mirroring lanes/main_lane.py."""
+    """Prefer a build-failure record, then the newest run.json under `root`."""
+    if not os.path.isdir(root):
+        return None
     candidates = []
-    if os.path.isdir(root):
-        for name in os.listdir(root):
-            path = os.path.join(root, name, "run.json")
-            if os.path.isfile(path):
-                candidates.append(path)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [name for name in dirnames if name not in ("work", "suites")]
+        if "run.json" in filenames:
+            candidates.append(os.path.join(dirpath, "run.json"))
     if not candidates:
         return None
-    return max(candidates, key=os.path.getmtime)
+    preferred = [
+        path for path in candidates
+        if os.sep + "build-failure" + os.sep in path
+    ]
+    return max(preferred or candidates, key=os.path.getmtime)
 
 
 def _result_details(data, run_json):
@@ -87,20 +90,25 @@ def _table(header, rows):
 
 def render(data, run_json=None):
     status = data.get("status") or "unknown"
-    verdict = "PASSED" if status == "passed" else status.upper()
+    if status == "passed":
+        verdict = "PASSED"
+    elif status == "known_failures":
+        verdict = "PASSED (known failures)"
+    else:
+        verdict = status.upper()
     build = data.get("build") or {}
     artifact = data.get("artifact") or {}
-    instance = data.get("instance") or {}
+    lane = data.get("lane") or {}
 
     lines = ["## CV container lane: %s" % verdict, ""]
     rows = [
         ("run_id", data.get("run_id")),
         ("status", status),
         ("commit", build.get("commit")),
-        ("version", artifact.get("version")),
+        ("version", build.get("package_version") or artifact.get("version")),
         ("image", build.get("image") or artifact.get("image")),
         ("toolchain", build.get("toolchain")),
-        ("instance", instance.get("id")),
+        ("run", lane.get("host_run_id") or lane.get("name")),
         ("started", data.get("started_at")),
         ("finished", data.get("finished_at")),
     ]
