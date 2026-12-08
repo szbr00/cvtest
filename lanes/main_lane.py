@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Container lane: build a pinned checkout in the test image, deploy build/dist, run one suite.
+"""Container lane: build a pinned checkout in the test image, deploy build/dist, run one or more suites.
 
 Runs wherever Docker is available (a CI runner or a workstation) and writes all
 evidence under RUNS_DIR. GitHub Actions entry point:
@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lane_common import find_run_json, result_exit_code  # noqa: E402
@@ -80,6 +81,27 @@ def _env_int(env, name, default):
         raise LaneError("%s must be an integer, got %r" % (name, value))
 
 
+DEFAULT_SUITES = "ltp:posix-cv-smoke"
+SUITE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def suite_list(env):
+    """Ordered, de-duplicated suite ids. SUITES takes one id per lane run."""
+    raw = (env.get("SUITES") or env.get("SUITE") or DEFAULT_SUITES).strip()
+    suites = []
+    for item in raw.split(","):
+        suite = item.strip()
+        if not suite:
+            continue
+        if not SUITE_ID_RE.match(suite):
+            raise LaneError("suite must look like tool:name, got %r" % suite)
+        if suite not in suites:
+            suites.append(suite)
+    if not suites:
+        raise LaneError("SUITES resolved to an empty list")
+    return suites
+
+
 def load_config(env=None):
     env = os.environ if env is None else env
     image = _required(env, "IMAGE")
@@ -104,7 +126,7 @@ def load_config(env=None):
         "runs": _required(env, "RUNS_DIR"),
         "image": image,
         "instance": instance,
-        "suite": env.get("SUITE", "ltp:posix-cv-smoke").strip() or "ltp:posix-cv-smoke",
+        "suites": suite_list(env),
         "remote": env.get("MAIN_REMOTE", "origin").strip() or "origin",
         "branch": env.get("MAIN_BRANCH", "main").strip() or "main",
         "fetch": _env_bool(env, "FETCH", True),
@@ -265,6 +287,30 @@ def acquire_lock(runs_dir):
     return handle
 
 
+MIN_SUITE_TIMEOUT = 1800
+# nextest has to stop on its own: if the outer container timeout fires first,
+# the run ends without the run.json the whole report chain reads.
+NEXTEST_MARGIN = 900
+
+
+def nextest_budget(cfg):
+    return min(cfg["nextest_timeout"],
+               max(600, int(cfg["lane_timeout"]) - NEXTEST_MARGIN))
+
+
+def suite_budget(cfg, started):
+    """Container timeout for one suite, in seconds.
+
+    LANE_TIMEOUT bounds the night rather than one container, so a multi-suite
+    run cannot outlive the CI job that started it. A suite that finishes early
+    does not hand its unused share to the next one; only the elapsed wall clock
+    shortens what is left, and MIN_SUITE_TIMEOUT keeps a real attempt possible.
+    """
+    share = cfg["lane_timeout"] // max(len(cfg["suites"]), 1)
+    seconds_left = int(round(cfg["lane_timeout"] - (time.monotonic() - started)))
+    return max(min(share, seconds_left), MIN_SUITE_TIMEOUT)
+
+
 def make_run_root(runs_dir, instance):
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     base = os.path.join(runs_dir, "%s-%s" % (stamp, instance))
@@ -277,7 +323,7 @@ def make_run_root(runs_dir, instance):
     return path
 
 
-def container_command(cfg, run_root, head, version, name, lanes_dir):
+def container_command(cfg, run_root, head, version, name, lanes_dir, suite):
     cmd = [
         "timeout",
         "--signal=TERM",
@@ -331,7 +377,7 @@ def container_command(cfg, run_root, head, version, name, lanes_dir):
             "-e",
             "LANE_NAME=main-lane",
             "-e",
-            "SUITE=%s" % cfg["suite"],
+            "SUITE=%s" % suite,
             "-e",
             "EXPECTED_COMMIT=%s" % head,
             "-e",
@@ -359,7 +405,7 @@ def container_command(cfg, run_root, head, version, name, lanes_dir):
                 "-e",
                 "NEXTEST_FEATURES=%s" % cfg["nextest_features"],
                 "-e",
-                "NEXTEST_TIMEOUT=%d" % cfg["nextest_timeout"],
+                "NEXTEST_TIMEOUT=%d" % nextest_budget(cfg),
                 "-e",
                 "NEXTEST_CONFIG=/workspace/curvine-tests/regression/nextest.toml",
                 "-e",
@@ -515,6 +561,49 @@ def check_host(cfg, dry_run):
     ensure_image(cfg["image"], cfg["pull_image"])
 
 
+def run_suite(cfg, head, version, toolchain, suite, dry_run):
+    """One host-named run for one suite. Returns the run exit code."""
+    run_root = make_run_root(cfg["runs"], cfg["instance"])
+    manifest_path = os.path.join(run_root, "work", "manifest.json")
+    _atomic_write(manifest_path, build_manifest(cfg, head, version, toolchain))
+    name = "curvine-main-lane-%s" % os.path.basename(run_root).replace("_", "")
+    cmd = container_command(
+        cfg, run_root, head, version, name,
+        os.path.dirname(os.path.abspath(__file__)), suite,
+    )
+    print("lane: suite=%s manifest=%s" % (suite, manifest_path))
+    if dry_run:
+        print("lane: %s" % " ".join(cmd))
+        return 0
+    log_path = os.path.join(run_root, "work", "lane.log")
+    code, timed_out, oom, container_exit = run_container(cmd, log_path, name)
+    run_json = find_run_json(run_root)
+    build_log = os.path.join(run_root, "work", "build.log")
+    build_version = os.path.join(cfg["repo"], "build", "dist", "build-version")
+    if run_json is None and container_exit is None and not os.path.isfile(build_log):
+        print("lane: docker did not start the container (exit %s)" % code, file=sys.stderr)
+        return 2
+    if run_json is None:
+        # The container owns failure evidence (record-build-failure); the
+        # host must not invent a run.json it cannot attribute.
+        message = "lane container exited %s without run.json" % code
+        if timed_out:
+            message = "lane container timed out after %ds without run.json" % cfg["lane_timeout"]
+        if oom:
+            message += "; container was OOMKilled"
+        if container_exit is not None:
+            message += "; container exit_code=%d" % container_exit
+        print("lane: %s (log: %s)" % (message, log_path), file=sys.stderr)
+        return 2
+    annotate_lane(run_json, os.path.basename(run_root))
+    archive_build_evidence(run_json, build_log, build_version)
+    with open(run_json, "r", encoding="utf-8") as handle:
+        result = json.load(handle)
+    print("lane: run=%s" % run_json)
+    print("lane: status=%s" % result.get("status"))
+    return result_exit_code(result)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="check out, write the manifest, print the command")
@@ -527,45 +616,17 @@ def main(argv=None):
         head = ensure_checkout(cfg)
         version = predict_version(cfg["repo"])
         toolchain = "unknown" if args.dry_run else container_toolchain(cfg["image"])
-        run_root = make_run_root(cfg["runs"], cfg["instance"])
-        manifest_path = os.path.join(run_root, "work", "manifest.json")
-        _atomic_write(manifest_path, build_manifest(cfg, head, version, toolchain))
-        name = "curvine-main-lane-%s" % os.path.basename(run_root).replace("_", "")
-        cmd = container_command(
-            cfg, run_root, head, version, name, os.path.dirname(os.path.abspath(__file__))
-        )
         print("lane: commit=%s version=%s" % (head, version))
-        print("lane: manifest=%s" % manifest_path)
-        if args.dry_run:
-            print("lane: %s" % " ".join(cmd))
-            return 0
-        log_path = os.path.join(run_root, "work", "lane.log")
-        code, timed_out, oom, container_exit = run_container(cmd, log_path, name)
-        run_json = find_run_json(run_root)
-        build_log = os.path.join(run_root, "work", "build.log")
-        build_version = os.path.join(cfg["repo"], "build", "dist", "build-version")
-        if run_json is None and container_exit is None and not os.path.isfile(build_log):
-            print("lane: docker did not start the container (exit %s)" % code, file=sys.stderr)
-            return 2
-        if run_json is None:
-            # The container owns failure evidence (record-build-failure); the
-            # host must not invent a run.json it cannot attribute.
-            message = "lane container exited %s without run.json" % code
-            if timed_out:
-                message = "lane container timed out after %ds without run.json" % cfg["lane_timeout"]
-            if oom:
-                message += "; container was OOMKilled"
-            if container_exit is not None:
-                message += "; container exit_code=%d" % container_exit
-            print("lane: %s (log: %s)" % (message, log_path), file=sys.stderr)
-            return 2
-        annotate_lane(run_json, os.path.basename(run_root))
-        archive_build_evidence(run_json, build_log, build_version)
-        with open(run_json, "r", encoding="utf-8") as handle:
-            result = json.load(handle)
-        print("lane: run=%s" % run_json)
-        print("lane: status=%s" % result.get("status"))
-        return result_exit_code(result)
+        codes = []
+        started = time.monotonic()
+        for index, suite in enumerate(cfg["suites"]):
+            suite_cfg = dict(cfg)
+            # The cargo nextest pass rebuilds the whole workspace and is not
+            # tied to a suite, so it runs with the first profile only.
+            suite_cfg["run_tests"] = cfg["run_tests"] and index == 0
+            suite_cfg["lane_timeout"] = suite_budget(cfg, started)
+            codes.append(run_suite(suite_cfg, head, version, toolchain, suite, args.dry_run))
+        return max(codes)
     except LaneError as exc:
         print("lane: %s" % exc, file=sys.stderr)
         return exc.code

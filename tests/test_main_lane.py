@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -126,6 +127,7 @@ class ConfigTest(unittest.TestCase):
     def test_valid(self):
         cfg = main_lane.load_config(self._env())
         self.assertEqual(cfg["instance"], "p1-main")
+        self.assertEqual(cfg["suites"], ["ltp:posix-cv-smoke"])
         self.assertEqual(cfg["cargo_jobs"], 4)
         self.assertEqual(cfg["lane_timeout"], 10800)
         self.assertTrue(cfg["run_tests"])
@@ -174,6 +176,69 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(main_lane.LaneError):
             main_lane.load_config(self._env(CARGO_CACHE_VOLUME="../escape"))
 
+    def test_suites_accept_an_ordered_list(self):
+        cfg = main_lane.load_config(
+            self._env(SUITES=" ltp:posix-cv-smoke, nextest:ci-no-ufs ,ltp:posix-cv-smoke")
+        )
+        self.assertEqual(cfg["suites"], ["ltp:posix-cv-smoke", "nextest:ci-no-ufs"])
+
+    def test_legacy_suite_env_still_applies(self):
+        cfg = main_lane.load_config(self._env(SUITE="ltp:posix-cv-edge"))
+        self.assertEqual(cfg["suites"], ["ltp:posix-cv-edge"])
+
+    def test_suites_must_look_like_tool_names(self):
+        with self.assertRaises(main_lane.LaneError):
+            main_lane.load_config(self._env(SUITES="ltp posix-cv-smoke"))
+
+    def test_suites_reject_a_shell_injection(self):
+        with self.assertRaises(main_lane.LaneError):
+            main_lane.load_config(self._env(SUITES="ltp:x;rm -rf /"))
+
+    def test_empty_suites_is_rejected(self):
+        with self.assertRaises(main_lane.LaneError):
+            main_lane.load_config(self._env(SUITES=" , "))
+
+
+class SuiteBudgetTest(unittest.TestCase):
+    def setUp(self):
+        self.now = time.monotonic()
+
+    def _budget(self, suites, lane_timeout, elapsed=0):
+        cfg = {"suites": suites, "lane_timeout": lane_timeout}
+        return main_lane.suite_budget(cfg, self.now - elapsed)
+
+    def test_single_suite_keeps_the_whole_budget(self):
+        self.assertEqual(self._budget(["ltp:a"], 10800), 10800)
+
+    def test_budget_is_shared_between_suites(self):
+        self.assertEqual(self._budget(["ltp:a", "ltp:b", "ltp:c"], 10800), 3600)
+        self.assertEqual(self._budget(["ltp:a", "ltp:b"], 10800), 5400)
+
+    def test_elapsed_time_shortens_the_remaining_share(self):
+        self.assertEqual(self._budget(["ltp:a", "ltp:b"], 10800, elapsed=6000), 4800)
+
+    def test_floor_when_the_budget_is_spent(self):
+        self.assertEqual(
+            self._budget(["ltp:a", "ltp:b"], 10800, elapsed=10700),
+            main_lane.MIN_SUITE_TIMEOUT,
+        )
+
+
+class NextestBudgetTest(unittest.TestCase):
+    def _budget(self, lane_timeout, nextest_timeout):
+        return main_lane.nextest_budget(
+            {"lane_timeout": lane_timeout, "nextest_timeout": nextest_timeout})
+
+    def test_requested_timeout_is_kept_when_it_fits(self):
+        self.assertEqual(self._budget(10800, 3600), 3600)
+        self.assertEqual(self._budget(10800, 7200), 7200)
+
+    def test_nextest_stops_before_the_container_is_killed(self):
+        self.assertEqual(self._budget(5400, 7200), 4500)
+
+    def test_tiny_share_still_gets_a_real_attempt(self):
+        self.assertEqual(self._budget(600, 7200), 600)
+
 
 class ManifestTest(unittest.TestCase):
     def setUp(self):
@@ -213,16 +278,22 @@ class ManifestTest(unittest.TestCase):
             self.cfg,
             repo="/src",
             cvtest="/checkout",
-            suite="ltp:posix-cv-smoke",
             lane_timeout=60,
         )
         cmd = main_lane.container_command(
-            cfg, "/runs/20261207_000000-p1-main", "a" * 40, "main-deadbee", "lane-name", "/lane"
+            cfg,
+            "/runs/20261207_000000-p1-main",
+            "a" * 40,
+            "main-deadbee",
+            "lane-name",
+            "/lane",
+            "ltp:posix-cv-smoke",
         )
         joined = " ".join(cmd)
         self.assertIn("/src:/workspace", joined)
         self.assertIn("/checkout:/cvtest:ro", joined)
         self.assertIn("/runs/20261207_000000-p1-main:/runs", joined)
+        self.assertIn("SUITE=ltp:posix-cv-smoke", joined)
         self.assertIn("EXPECTED_COMMIT=" + "a" * 40, joined)
         self.assertIn("EXPECTED_VERSION=main-deadbee", joined)
         self.assertIn("--device /dev/fuse", joined)
@@ -233,7 +304,7 @@ class ManifestTest(unittest.TestCase):
         self.assertIn("RUN_ID=20261207_000000-p1-main", joined)
         self.assertIn("LANE_NAME=main-lane", joined)
         self.assertIn("NEXTEST_PROFILE=ci-no-ufs", joined)
-        self.assertIn("NEXTEST_TIMEOUT=7200", joined)
+        self.assertIn("NEXTEST_TIMEOUT=600", joined)
         self.assertIn("KNOWN_FAILURES=/known-failures", joined)
         self.assertIn("HOST_UID=", joined)
         self.assertIn("curvine-main-lane-cargo:/root/.cargo/registry", joined)
@@ -246,14 +317,19 @@ class ManifestTest(unittest.TestCase):
             self.cfg,
             repo="/src",
             cvtest="/checkout",
-            suite="ltp:posix-cv-smoke",
             lane_timeout=60,
             cargo_cache="",
             cargo_registry_dir="/cache/cargo",
             rustup_toolchains_dir="/cache/rustup",
         )
         cmd = main_lane.container_command(
-            cfg, "/runs/20261207_000000-p1-main", "a" * 40, "main-deadbee", "lane-name", "/lane"
+            cfg,
+            "/runs/20261207_000000-p1-main",
+            "a" * 40,
+            "main-deadbee",
+            "lane-name",
+            "/lane",
+            "ltp:posix-cv-smoke",
         )
         joined = " ".join(cmd)
         self.assertIn("/cache/cargo:/root/.cargo/registry", joined)
@@ -265,15 +341,21 @@ class ManifestTest(unittest.TestCase):
             self.cfg,
             repo="/src",
             cvtest="/checkout",
-            suite="ltp:posix-cv-smoke",
             lane_timeout=60,
             run_tests=False,
         )
         cmd = main_lane.container_command(
-            cfg, "/runs/20261207_000000-p1-main", "a" * 40, "main-deadbee", "lane-name", "/lane"
+            cfg,
+            "/runs/20261207_000000-p1-main",
+            "a" * 40,
+            "main-deadbee",
+            "lane-name",
+            "/lane",
+            "ltp:posix-cv-smoke",
         )
         joined = " ".join(cmd)
         self.assertIn("RUN_NEXTEST=0", joined)
+        self.assertIn("SUITE=ltp:posix-cv-smoke", joined)
         self.assertNotIn("KNOWN_FAILURES=", joined)
         self.assertNotIn("known-failures.txt:/known-failures", joined)
         self.assertIn("curvine-main-lane-cargo:/root/.cargo/registry", joined)

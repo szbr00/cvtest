@@ -159,6 +159,30 @@ python3 lanes/main_lane.py            # --dry-run prints the docker command
 `CARGO_CACHE_VOLUME` (default `curvine-main-lane-cargo`) is used instead of
 `CARGO_REGISTRY_DIR`; the named volume is seeded from the image's registry, so a
 workstation benefits without a cache action. Other knobs: `FETCH`, `UPDATE`,
-`PULL_IMAGE`, `KEEP_CLUSTER`, `SUITE`, `LANE_TIMEOUT`, `CARGO_BUILD_JOBS`,
+`PULL_IMAGE`, `KEEP_CLUSTER`, `SUITES`, `LANE_TIMEOUT`, `CARGO_BUILD_JOBS`,
 `PROFILE_DEBUG`, `NEXTEST_PROFILE`, `NEXTEST_FEATURES`, `NEXTEST_TIMEOUT`,
 `KNOWN_FAILURES`, `INSTANCE_ID`.
+
+## Several suites in one night
+
+`SUITES` takes comma-separated `tool:name` ids and the lane runs one container
+per id, oldest suite first, each with its own host-named run directory:
+
+```bash
+export SUITES="ltp:posix-cv-smoke,ltp:posix-cv-write"
+python3 lanes/main_lane.py
+python3 tools/aggregate_runs.py runs --out runs/aggregate.json
+```
+
+The lane exit code is the worst of the suites, so a single failing profile
+reddens the job. `LANE_TIMEOUT` bounds the whole night: every container gets an
+equal share, reduced by the time already spent, and never less than
+`MIN_SUITE_TIMEOUT` (1800s). `NEXTEST_TIMEOUT` is clamped to the running
+container's share minus `NEXTEST_MARGIN` (900s) so nextest reports its own
+result instead of being killed mid-run. `RUN_NEXTEST=1` is honoured for the
+first suite only, because cargo nextest rebuilds the workspace and is not tied
+to a suite.
+
+`tools/aggregate_runs.py` turns those run directories into one run-shaped
+document with a `profiles` table, which is what
+`tools/render_public_report.py --aggregate` publishes as a single report.
