@@ -231,6 +231,7 @@ if [[ "${RUN_PERF:-0}" == "1" && "${KEEP_CLUSTER:-0}" != "1" ]]; then
   timeout --signal=TERM --kill-after=30s "${PERF_TIMEOUT:-3600}" \
     python3 /cvtest/lanes/profile_runner.py \
       --profile perf-benchmark \
+      --script /cvtest/lanes/profiles/perf.sh \
       --repo /workspace \
       --cvtest /cvtest \
       --out-dir "$perf_dir" \

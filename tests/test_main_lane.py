@@ -695,6 +695,11 @@ class ContainerScriptTest(unittest.TestCase):
         self.assertIn("perf_rc", script)
         self.assertNotIn("lane_rc=$perf_rc", script)
 
+    def test_perf_runner_gets_the_manifest_script(self):
+        # The profile id and its script differ (perf-benchmark -> perf.sh);
+        # without --script the runner looks for perf-benchmark.sh and exits 2.
+        self.assertIn("--script /cvtest/lanes/profiles/perf.sh", self._script())
+
 
 if __name__ == "__main__":
     unittest.main()
