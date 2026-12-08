@@ -75,19 +75,63 @@ Baseline VALUE | VALUE delta | Baseline P99 | P99 delta | Status`）与 FIO
    `report_only`，同时按容器环境连续 ≥5 晚冻结中位数，产出 `schema_version: 2` +
    `environment: "container-gha"` 的新基线，之后再纳入阻塞门禁。
 
-## C. 交付顺序
+## C. 根因分组与失败用例明细
+
+2026-12-08 逐节比对 legacy `2026-10-05-full-chain` 后确认：LTP 与 Performance 两节
+结构已对齐，剩余缺口全部集中在 `## Failures and attribution` 与 `## Follow-up`，
+且都依赖同一份数据——**根因分组**。full-chain 侧已有现成结构（`tools/full_chain.py`
+的 profile fragment）：
+
+- `groups[]`：`id / profiles / hypothesis / recommendation / unique_failures / class /
+  confidence / issue / verification / cases`
+- `cases[]`：`case / suite / status / error / group`
+
+容器 lane 的 `run.json` v3 没有对应字段，而 schema 是 `additionalProperties: false`，
+所以这一段必须测试侧先落盘，链路侧才渲染得出来。
+
+### C.1 需要测试侧写的字段
+
+| legacy 段落 | 容器报告现状 | 建议 run.json 字段 |
+| --- | --- | --- |
+| `### Failure analysis`（每组 Class / Failure layer / Root-cause confidence / Root cause / Recommendation） | 整节缺失 | 顶层可选 `failure_groups[]`：`{id, class, layer, confidence, hypothesis, recommendation, cases[], issue}` |
+| `### Failed case summary`（Case / Suite / Package / Status / Key error / Root group） | 只有 case 名平铺列表 | `suites[].failed_cases[]`：`{case, suite, status, error, group}`；`error` 受 E 节白名单约束 |
+| `### Common root-cause groups` | 缺失 | 与 `failure_groups[]` 同源，链路侧压缩输出 |
+| `### Failed case reconciliation` 的 `Source failures` 列 | 现在是"有名字的 case 数" | `counts.source_failed`：日志侧失败计数，与 `failed` 区分后才算真对账 |
+| `### Quality gates` 的 "Failure attribution / N root-cause groups" 行 | 缺失 | 由 `failure_groups[]` 推导，无需新字段 |
+| `### Defects and fixes` 的 issue 引用 | 只有一句泛化提示 | `failure_groups[].issue`：写 `1701` 这类纯文本编号，不要写 URL |
+| `### Risks` 的具体风险句 | 只有已知失败计数 | 可选 `risks[]`（≤160 字符/条，同样走 E 节白名单） |
+
+取值沿用 full-chain 口径：`class` 取 `pre_existing_failure / harness_failure /
+unknown_failure / product_failure`；`confidence` 取 `low / medium / high`；`layer` 取
+`build / product / config / environment / harness`。一个 case 只归一个 group；未归因的
+case 留空 `group`，链路侧计入"未分类"并把归因门禁判为 FAIL。
+
+### C.2 链路侧配套（等 C.1 有数据后由我做）
+
+1. `schemas/run.schema.json`：放通 `failure_groups[]`、`suites[].failed_cases[]`、
+   `counts.source_failed`、`risks[]`。
+2. `tools/aggregate_runs.py`：多 run 合并时按 `group.id` 去重并合并 `cases`。
+3. `tools/render_public_report.py`：新增 Failure analysis、Failed case summary、
+   Common root-cause groups 三节；`### Next actions` 改为逐组 recommendation 列表；
+   Quality gates 加 Failure attribution 行；reconciliation 补 Source failures 列。
+4. 脱敏：`error`、`hypothesis`、`recommendation`、`risks` 全部走 E 节的白名单正则，
+   先截断再校验；URL、路径、IP、commit 一律拒。
+
+## D. 交付顺序
 
 - 测试侧 P0：`counts.real_failed`、`counts.report_errors`、run.json 顶层
   `performance`
-- 测试侧 P1：未执行套件以 `status: "skipped"` 落盘（或 `suites_expected`）、
-  `performance.context`
-- 测试侧 P2：容器环境基线冻结流程
+- 测试侧 P1：`failure_groups[]` 与 `suites[].failed_cases[]`（含 `error`、`group`、
+  `issue`）、`counts.source_failed`、未执行套件以 `status: "skipped"` 落盘（或
+  `suites_expected`）、`performance.context`
+- 测试侧 P2：`risks[]`、容器环境基线冻结流程
 - 链路侧（已完成，见 `docs/public-report.md` 的 LTP detail and performance
   一节）：schema 放通 `performance`、两个新 count 与 `suites_expected`，renderer
   增 LTP 每套件表与两张性能表并在 `tools/aggregate_runs.py` 合并多 run 的
   `performance`，接收端 `validate_report.py` 放通带单位的表头；probe 通道复测通过
+- 链路侧（待 C.1 落盘后开工）：C.2 列出的四处配套
 
-## D. 一条约束提醒
+## E. 一条约束提醒
 
 公开报告目前禁止出现原始错误文本、路径、IP、commit、digest
 （`FORBIDDEN` 规则在 `tools/render_public_report.py`）。legacy 的 `Key error` 列和
