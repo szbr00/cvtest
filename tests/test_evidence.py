@@ -169,6 +169,12 @@ class KeyErrorTest(unittest.TestCase):
         self.assertEqual(evidence.key_error(
             "tag=access01 stime=1796695120 dur=0 exit=exited stat=1 core=no cu=1 cs=1"), "")
 
+    def test_ltp_setup_noise_does_not_stand_in_for_the_failure(self):
+        raw = ("tst_test.c:1842: TINFO: Overall timeout per run is 0h 02m 00s\n"
+               "ioctl_pidfd05.c:46: TFAIL: ioctl(pidfd, PIDFD_GET_INFO_SHORT, "
+               "info_invalid) expected EINVAL: ENOTTY (25)")
+        self.assertTrue(evidence.key_error(raw).startswith("TFAIL"))
+
 
 class ExclusionsTest(unittest.TestCase):
     def test_repo_exclusions_are_tag_sets(self):

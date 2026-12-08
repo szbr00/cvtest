@@ -40,7 +40,9 @@ TEST_START = "<<<test_start>>>"
 # absolute path of the test binary, so they never describe a failure.
 LTP_HEADER_RE = re.compile(r"^(?:cmdline|contacts|analysis|confid|generation|tags)=")
 PANIC_PREFIX_RE = re.compile(r"^.*?\bpanicked at\s+\S+?:\s*", re.IGNORECASE)
-LOCATION_RE = re.compile(r"^[A-Za-z0-9_.\-]+\.(?:c|h|rs|py):\d+(?::\d+)?\.?\s*")
+# LTP also prints "file.c:123: TFAIL: ..." with a bare colon after the line,
+# which must go too or the noise check sees ": TINFO" instead of TINFO.
+LOCATION_RE = re.compile(r"^[A-Za-z0-9_.\-]+\.(?:c|h|rs|py):\d+(?::\d+)?\.?:?\s*")
 # A crate path inside a message (curvine-master/src/master.rs:159) is not an
 # absolute path, so no FORBIDDEN rule catches it; it still maps the checkout.
 SOURCE_PATH_RE = re.compile(
@@ -54,7 +56,12 @@ TRAILING_STOPWORD_RE = re.compile(
     re.IGNORECASE,
 )
 METRIC_RE = re.compile(r"\b(?:tag|stime|dur|exit|stat|core|cu|cs|conf|pid)=")
-NOISE_RE = re.compile(r"^(?:left|right|note|location|version|stack backtrace)\b", re.IGNORECASE)
+# LTP prints TINFO/TPASS lines that mention timeout or failed while describing
+# setup; they explain nothing about the failure.
+NOISE_RE = re.compile(
+    r"^(?:left|right|note|location|version|stack backtrace|TINFO\b|TPASS\b)",
+    re.IGNORECASE,
+)
 HINT_RE = re.compile(
     r"TFAIL|TBROK|TWARN|TERR|panick|assert|fail|error|denied|refused|timeout|mismatch",
     re.IGNORECASE,
