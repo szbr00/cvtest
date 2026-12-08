@@ -11,12 +11,14 @@ import socket
 import subprocess
 import time
 
-from . import contract, lifecycle, manifest as manifest_mod
+from . import contract, evidence, lifecycle, manifest as manifest_mod
 from .result import atomic_write_json, now_iso
 
 RUN_SCHEMA_VERSION = 3
 BUILD_FAILURE_REASONS = ("build_failed", "build_dir_missing", "build_version_unreadable")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+CASE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
+CVTEST_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _build_provenance(data):
@@ -159,6 +161,68 @@ def _suite_stats(json_path):
     return counts, rate
 
 
+def _ltp_group_id(suite):
+    name = suite.split(":", 1)[1] if ":" in suite else suite
+    return ("g-ltp-" + evidence.slug(name))[:62].rstrip("-._")
+
+
+def _ltp_evidence(json_path, suite, failed_count):
+    """Return LTP-only count extras and failed-case records for run.json.
+
+    report_errors counts the tags where the runltp log and result.json
+    disagree, which is the legacy report-consistency check. real_failed drops
+    the tags the curated exclusion lists remove. Both stay absent for non-LTP
+    tools because neither quantity has a meaning there.
+    """
+    try:
+        with open(json_path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return {}, []
+    if not isinstance(payload, dict):
+        return {}, []
+
+    reported = {}
+    for case in payload.get("test_cases") or []:
+        if isinstance(case, dict) and case.get("name"):
+            reported[str(case["name"])] = str(case.get("status") or "").upper()
+    log_cases = evidence.parse_ltp_cases(
+        payload.get("log_file") or "", payload.get("return_code") or 0, suite
+    )
+    report_errors = sum(
+        1 for name in set(reported) | set(log_cases)
+        if reported.get(name) != log_cases.get(name, ("",))[0]
+    )
+
+    log_failed = {
+        name: line for name, (status, line) in log_cases.items()
+        if status == "FAILED" and CASE_NAME_RE.match(name)
+    }
+    reported_failed = {
+        name for name, status in reported.items()
+        if status == "FAILED" and CASE_NAME_RE.match(name)
+    }
+    excluded = evidence.ltp_exclusions(CVTEST_ROOT)
+    group = _ltp_group_id(suite)
+    failed_cases = [
+        {
+            "case": name,
+            "suite": suite,
+            "status": "FAIL",
+            "error": evidence.safe_text(log_failed.get(name, "")),
+            "group": group,
+        }
+        for name in sorted(set(log_failed) | reported_failed)
+    ]
+    excluded_hits = sum(1 for case in failed_cases if case["case"] in excluded)
+    counts = {
+        "real_failed": max(int(failed_count) - excluded_hits, 0),
+        "report_errors": report_errors,
+        "source_failed": len(log_failed),
+    }
+    return counts, failed_cases
+
+
 def _run_dir(runs_dir, instance_id, run_id=None):
     if run_id is not None:
         if not RUN_ID_RE.match(run_id):
@@ -275,18 +339,22 @@ def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=F
             suite_reason = ("suite_aborted", "cannot run %s: %s" % (cvtest_bin, exc))
 
         counts, rate = _suite_stats(json_path)
-        suites.append(
-            {
-                "tool": suite.split(":", 1)[0],
-                "suite": suite,
-                "status": suite_status,
-                "json_path": os.path.join(suite_rel_dir, "result.json"),
-                "log_path": os.path.join(suite_rel_dir, "run.log"),
-                "counts": counts,
-                "success_rate": rate,
-                "duration_ms": int((time.time() - step) * 1000),
-            }
-        )
+        entry = {
+            "tool": suite.split(":", 1)[0],
+            "suite": suite,
+            "status": suite_status,
+            "json_path": os.path.join(suite_rel_dir, "result.json"),
+            "log_path": os.path.join(suite_rel_dir, "run.log"),
+            "counts": counts,
+            "success_rate": rate,
+            "duration_ms": int((time.time() - step) * 1000),
+        }
+        if entry["tool"] == "ltp":
+            extras, failed_cases = _ltp_evidence(json_path, suite, counts["failed"])
+            counts.update(extras)
+            if failed_cases:
+                entry["failed_cases"] = failed_cases[:200]
+        suites.append(entry)
         if suite_status != "passed":
             status = "aborted" if suite_reason[0] == "suite_aborted" else "failed"
             attribution = {"phase": "suite", "reason": suite_reason[0], "message": suite_reason[1]}
@@ -342,11 +410,50 @@ def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=F
         "cleanup": cleanup,
         "artifacts": artifacts,
     }
+    groups, risks = _attribution(suites)
+    if groups:
+        result["failure_groups"] = groups
+    if risks:
+        result["risks"] = risks
     provenance = _build_provenance(data)
     if provenance is not None:
         result["build"] = provenance
     atomic_write_json(os.path.join(run_dir, "run.json"), result)
     return exit_code(result), result, run_dir
+
+
+def _attribution(suites):
+    """Group every failed case under its suite so the public report can
+    attribute it; ungrouped cases would fail the attribution gate."""
+    groups = {}
+    risks = []
+    for entry in suites:
+        failed_cases = entry.get("failed_cases") or []
+        if not failed_cases:
+            continue
+        group_id = failed_cases[0].get("group")
+        if not group_id:
+            continue
+        groups[group_id] = {
+            "id": group_id,
+            "class": "unknown_failure",
+            "layer": "product",
+            "confidence": "low",
+            "hypothesis": evidence.safe_text(
+                "%s reports %d failing cases" % (entry["suite"], len(failed_cases))
+            ),
+            "recommendation": evidence.safe_text(
+                "rerun the suite and inspect the failing cases in its run log"
+            ),
+            "cases": [case["case"] for case in failed_cases],
+        }
+        risk = evidence.safe_text(
+            "%s still has %d failing cases in this environment"
+            % (entry["suite"], len(failed_cases)), 160
+        )
+        if risk:
+            risks.append(risk)
+    return list(groups.values())[:40], risks[:8]
 
 
 def record_build_failure(

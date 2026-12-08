@@ -19,19 +19,20 @@ test_summary.json 'ltp_test' block so ltp_test.py parsing carries over):
     {
       "tool": "ltp", "suite": "...", "status": "completed|completed_with_failures",
       "return_code": n, "log_file": "...",
-      "passed_count": n, "failed_count": n, "total_count": n,
-      "success_rate": f, "test_cases": [{"name": "...", "status": "PASSED|FAILED"}]
+      "passed_count": n, "failed_count": n, "skipped_count": n, "total_count": n,
+      "success_rate": f, "test_cases": [{"name": "...", "status": "PASSED|SKIPPED|FAILED"}]
     }
 """
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from cvdeploy.evidence import parse_ltp_cases
 
 REPO_ROOT = Path(__file__).resolve().parent
 
@@ -77,16 +78,19 @@ def cmd_run(args):
         "log_file": str(log_file),
         "passed_count": result["passed"],
         "failed_count": result["failed"],
-        "total_count": result["passed"] + result["failed"],
+        "skipped_count": result["skipped"],
+        "total_count": result["passed"] + result["failed"] + result["skipped"],
         "success_rate": result["rate"],
         "test_cases": result["cases"],
     }
     if args.json:
         Path(args.json).write_text(json.dumps(payload, indent=2) + "\n")
         print(f"[cvtest] JSON written to {args.json}")
-    print(f"[cvtest] {suite}: {result['passed']} passed, {result['failed']} failed "
-          f"({result['rate']:.2f}%) rc={proc.returncode}")
-    return 0 if result["failed"] == 0 and proc.returncode == 0 else 1
+    print(f"[cvtest] {suite}: {result['passed']} passed, {result['failed']} failed, "
+          f"{result['skipped']} skipped ({result['rate']:.2f}%) rc={proc.returncode}")
+    # runltp exits non-zero when TCONF cases are present; a skip-only suite
+    # still passed, so only real failures decide the exit code.
+    return 0 if result["failed"] == 0 else 1
 
 
 def same_file(a: Path, b: Path) -> bool:
@@ -112,37 +116,25 @@ def sudo_install(src: Path, dest: Path):
 
 
 def parse_ltp_log(suite, return_code, log_file):
-    """Parse runltp's flat log: tag=<name> ... stat=<n> (0 = pass).
+    """Summarize runltp's flat log with the shared LTP stat semantics.
 
-    Mirrors the parser in curvine-tests/regression/tests/ltp_test.py so
-    both consumers agree on semantics (last run wins on repeated tags).
+    stat 0 passes, 32 (TCONF) skips and anything else fails; only the last
+    startup= block counts. The lane's profile runner uses the same parser, so
+    container and profile counts cannot drift.
     """
-    cases = {}
-    if log_file.exists():
-        lines = log_file.read_text(errors="ignore").splitlines()
-        # Only parse after the LAST startup= line (repeat-run safety).
-        start = 0
-        for i in range(len(lines) - 1, -1, -1):
-            if lines[i].strip().startswith("startup="):
-                start = i + 1
-                break
-        for line in lines[start:]:
-            tag = re.search(r"tag=([^\s]+)", line)
-            stat = re.search(r"stat=(\d+)", line)
-            if tag and stat:
-                cases[tag.group(1)] = "PASSED" if int(stat.group(1)) == 0 else "FAILED"
-    if not cases:
-        # Fall back to the suite-level return code.
-        cases[suite] = "PASSED" if return_code == 0 else "FAILED"
-    passed = sum(1 for s in cases.values() if s == "PASSED")
-    failed = len(cases) - passed
-    total = passed + failed
+    cases = parse_ltp_cases(log_file, return_code, suite)
+    passed = sum(1 for status, _ in cases.values() if status == "PASSED")
+    skipped = sum(1 for status, _ in cases.values() if status == "SKIPPED")
+    failed = sum(1 for status, _ in cases.values() if status == "FAILED")
+    total = passed + failed + skipped
     rate = (passed / total * 100.0) if total else 0.0
     return {
         "passed": passed,
         "failed": failed,
+        "skipped": skipped,
         "rate": round(rate, 2),
-        "cases": [{"name": k, "status": v} for k, v in sorted(cases.items())],
+        "cases": [{"name": name, "status": status}
+                  for name, (status, _) in sorted(cases.items())],
     }
 
 

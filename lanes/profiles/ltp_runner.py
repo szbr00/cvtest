@@ -8,18 +8,19 @@ runltp log so TCONF entries are reported as skipped instead of failed.
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-STAT_RE = re.compile(r"tag=([^\s]+).*?stat=(\d+)")
-PASS_STAT = 0
-# LTP exit codes: 1 TFAIL, 2 TBROK, 4 TWARN, 32 TCONF. Only TCONF is a skip;
-# runltp writes the test's own exit code into stat, so 2 and 4 stay failures.
-SKIP_STATS = {32}
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from cvdeploy import evidence  # noqa: E402
+
+MISSING_GROUP = "g-ltp-missing-suite-definition"
 
 
 def _write(path, data):
@@ -46,30 +47,8 @@ def _suite_available(name, cvtest_root, ltp_root):
 
 
 def _parse_log(log_path, return_code):
-    cases = {}
-    if log_path.is_file():
-        lines = log_path.read_text(errors="ignore").splitlines()
-        start = 0
-        for index in range(len(lines) - 1, -1, -1):
-            if lines[index].strip().startswith("startup="):
-                start = index + 1
-                break
-        for line in lines[start:]:
-            match = STAT_RE.search(line)
-            if not match:
-                continue
-            name, stat = match.group(1), int(match.group(2))
-            if stat == PASS_STAT:
-                status = "PASSED"
-            elif stat in SKIP_STATS:
-                status = "SKIPPED"
-            else:
-                status = "FAILED"
-            cases[name] = (status, line.strip())
-    if not cases:
-        status = "PASSED" if return_code == 0 else "FAILED"
-        cases["suite"] = (status, "no test cases in log")
-    return cases
+    # LTP stat codes: 0 passes, 32 (TCONF) skips, everything else fails.
+    return evidence.parse_ltp_cases(str(log_path), return_code, "suite")
 
 
 def _suite_status(failed, skipped, return_code):
@@ -78,24 +57,45 @@ def _suite_status(failed, skipped, return_code):
     return "passed" if failed == 0 and (return_code == 0 or skipped > 0) else "failed"
 
 
+def _report_errors(json_path, cases):
+    """Count tags where runltp's log and cvtest's result.json disagree."""
+    try:
+        payload = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(payload, dict):
+        return 0
+    reported = {
+        str(case.get("name")): str(case.get("status") or "").upper()
+        for case in payload.get("test_cases") or []
+        if isinstance(case, dict) and case.get("name")
+    }
+    return sum(
+        1 for name in set(reported) | set(cases)
+        if reported.get(name) != cases.get(name, ("",))[0]
+    )
+
+
 def run_suite(name, args, out_dir):
     curated = _suite_available(name, args.cvtest, args.ltp)
     if not curated:
+        missing = [{
+            "case": name,
+            "suite": "ltp:%s" % name,
+            "status": "FAIL",
+            "error": "missing suite definition",
+            "group": MISSING_GROUP,
+        }]
         return {
             "tool": "ltp",
             "suite": "ltp:%s" % name,
             "status": "failed",
             "counts": {"total": 0, "passed": 0, "failed": 0, "skipped": 0},
+            "failed_cases": missing,
             "duration_ms": 0,
             "json_path": None,
             "log_path": None,
-        }, [{
-            "case": name,
-            "suite": "ltp:%s" % name,
-            "status": "FAIL",
-            "error": "missing suite definition",
-            "group": "g-ltp-missing-suite-definition",
-        }]
+        }, missing
 
     json_path = out_dir / ("ltp-%s.json" % name)
     log_path = out_dir / ("ltp-%s.log" % name)
@@ -120,6 +120,19 @@ def run_suite(name, args, out_dir):
     # runltp exits non-zero when TCONF cases are present, so a skip-only suite
     # is still a pass; an infrastructure failure leaves no parsed cases.
     status = _suite_status(failed, skipped, proc.returncode)
+    group = ("g-ltp-" + evidence.slug(name))[:62].rstrip("-._")
+    excluded = evidence.ltp_exclusions(args.cvtest)
+    failed_cases = []
+    for case, (case_status, detail) in sorted(cases.items()):
+        if case_status != "FAILED":
+            continue
+        failed_cases.append({
+            "case": case,
+            "suite": "ltp:%s" % name,
+            "status": "FAIL",
+            "error": evidence.safe_text(detail),
+            "group": group,
+        })
     suite = {
         "tool": "ltp",
         "suite": "ltp:%s" % name,
@@ -129,23 +142,54 @@ def run_suite(name, args, out_dir):
             "passed": passed,
             "failed": failed,
             "skipped": skipped,
+            "real_failed": sum(1 for case in failed_cases if case["case"] not in excluded),
+            "report_errors": _report_errors(json_path, cases),
+            "source_failed": failed,
         },
+        "failed_cases": failed_cases,
         "duration_ms": duration_ms,
         "json_path": str(json_path),
         "log_path": str(log_path),
     }
-    failures = []
-    for case, (case_status, detail) in sorted(cases.items()):
-        if case_status != "FAILED":
+    return suite, failed_cases
+
+
+def _groups(cases):
+    groups = {}
+    for case in cases:
+        group_id = case.get("group")
+        if not group_id:
             continue
-        failures.append({
-            "case": case,
-            "suite": "ltp:%s" % name,
-            "status": "FAIL",
-            "error": detail[:500],
-            "group": "",
-        })
-    return suite, failures
+        entry = groups.get(group_id)
+        if entry is None:
+            harness = group_id == MISSING_GROUP
+            entry = {
+                "id": group_id,
+                "suite": case.get("suite", "ltp"),
+                "profiles": ["ltp"],
+                "class": "harness_failure" if harness else "unknown_failure",
+                "layer": "harness" if harness else "product",
+                "confidence": "high" if harness else "low",
+                "hypothesis": (
+                    "curated LTP suite definition is missing" if harness else ""
+                ),
+                "recommendation": (
+                    "restore the runtest file for this suite" if harness
+                    else "rerun the suite and inspect the failing cases in its run log"
+                ),
+                "unique_failures": 0,
+                "cases": [],
+            }
+            groups[group_id] = entry
+        entry["cases"].append(case["case"])
+        entry["unique_failures"] = len(entry["cases"])
+    for entry in groups.values():
+        suite = entry.pop("suite", "ltp")
+        if not entry["hypothesis"]:
+            entry["hypothesis"] = evidence.safe_text(
+                "%s reports %d failing cases" % (suite, entry["unique_failures"])
+            )
+    return list(groups.values())
 
 
 def main(argv=None):
@@ -172,6 +216,7 @@ def main(argv=None):
         "suites": [],
         "cases": [],
         "groups": [],
+        "suites_expected": ["ltp:%s" % name for name in suites],
         "cleanup": "not_recorded",
     }
     exit_code = 0
@@ -181,6 +226,8 @@ def main(argv=None):
         fragment["cases"].extend(failures)
         if suite["status"] == "failed":
             exit_code = 1
+
+    fragment["groups"] = _groups(fragment["cases"])
 
     if not shutil.which("runltp") and not Path(args.ltp, "runltp").is_file():
         fragment["preflight"] = "failed"

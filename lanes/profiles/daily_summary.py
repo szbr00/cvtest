@@ -7,6 +7,12 @@ import os
 import sys
 from pathlib import Path
 
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from cvdeploy.evidence import safe_text  # noqa: E402
+
 
 def _write(path, data):
     tmp = str(path) + ".tmp"
@@ -91,7 +97,7 @@ def _summary_cases(summary):
             "case": str(case.get("name") or case.get("test_name") or "unittest"),
             "suite": "unit / %s" % (case.get("package") or "curvine"),
             "status": "FAIL",
-            "error": str(case.get("error") or case.get("message") or ""),
+            "error": safe_text(case.get("error") or case.get("message") or ""),
             "group": "",
         })
     for key, name in (("fio_test", "fio-test"), ("fuse_test", "fuse-test")):
@@ -105,7 +111,7 @@ def _summary_cases(summary):
                 "case": str(test.get("name") or name),
                 "suite": name,
                 "status": "FAIL",
-                "error": str(test.get("error") or ""),
+                "error": safe_text(test.get("error") or ""),
                 "group": "",
             })
     if summary.get("unittest_error"):
@@ -113,7 +119,7 @@ def _summary_cases(summary):
             "case": "unittest harness",
             "suite": "unittest",
             "status": "FAIL",
-            "error": str(summary.get("unittest_error"))[:500],
+            "error": safe_text(summary.get("unittest_error")),
             "group": "",
         })
     return cases

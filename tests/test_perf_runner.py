@@ -1,0 +1,93 @@
+import importlib.util
+import json
+import os
+import unittest
+
+import jsonschema
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_spec = importlib.util.spec_from_file_location(
+    "perf_runner", os.path.join(ROOT, "lanes", "profiles", "perf_runner.py")
+)
+perf = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(perf)
+
+
+def performance_schema():
+    with open(os.path.join(ROOT, "schemas", "run.schema.json"), encoding="utf-8") as handle:
+        schema = json.load(handle)
+    block = dict(schema["properties"]["performance"])
+    block["$defs"] = schema["$defs"]
+    return block
+
+
+class RowShapeTest(unittest.TestCase):
+    def test_metadata_rows_carry_measured_values_only(self):
+        rows = perf._metadata_rows({"results": [{
+            "item": "Create file",
+            "value": 9706.21,
+            "cost": 4.12,
+            "latency_p50_ms": 8.19,
+            "latency_p95_ms": 8.19,
+            "latency_p99_ms": 8.19,
+            "latency_max_ms": 26.10,
+            "latency_samples": 200000,
+            "errors": 0,
+        }]})
+        self.assertEqual(set(rows[0]), {
+            "item", "value", "value_unit", "avg_cost_ms", "p50_ms", "p95_ms",
+            "p99_ms", "max_ms", "samples", "errors",
+        })
+        self.assertEqual(rows[0]["value_unit"], "ops/s")
+        self.assertNotIn("status", rows[0])
+        self.assertNotIn("baseline", rows[0])
+
+    def test_missing_measurements_stay_null(self):
+        rows = perf._metadata_rows({"results": [{"item": "Stat file"}]})
+        self.assertIsNone(rows[0]["value"])
+        self.assertIsNone(rows[0]["value_unit"])
+        self.assertIsNone(rows[0]["samples"])
+
+    def test_unexpected_items_are_skipped(self):
+        rows = perf._metadata_rows({"results": [{"item": "weird item", "value": 1}]})
+        self.assertEqual(rows, [])
+
+    def test_fio_item_matches_baseline_literal(self):
+        rows = perf._fio_rows({"tests": [{
+            "item": "Sequential write", "block_size": 65536,
+            "speed_gib_s": 1.71, "p99_ms": 11.21,
+        }]})
+        self.assertEqual(rows[0]["item"], "Sequential write 64KB")
+        self.assertEqual(rows[0]["speed_gib_s"], 1.71)
+
+
+class FragmentSchemaTest(unittest.TestCase):
+    def test_performance_block_validates(self):
+        metadata = perf._metadata_rows({"results": [{
+            "item": "Create file", "value": 9706.21, "cost": 4.12,
+            "latency_p99_ms": 8.19, "latency_samples": 200000, "errors": 0,
+        }]})
+        fio = perf._fio_rows({"tests": [{
+            "item": "Sequential write", "block_size": 65536,
+            "speed_gib_s": 1.71, "iops": 28093.88, "samples": 262144, "errors": 0,
+        }]})
+        block = {
+            "status": perf._overall(metadata, fio, True),
+            "gate_mode": "report_only",
+            "context": {"threads": 16, "small_file_count": 200000,
+                        "mount": "fuse", "fs_type": "curvine"},
+            "metadata": metadata,
+            "fio": fio,
+            "evidence": {"metadata_json": "perf-metadata.json",
+                         "fio_json": "perf-fio.json"},
+        }
+        jsonschema.validate(block, performance_schema())
+        self.assertEqual(block["status"], "passed")
+
+    def test_incomplete_run_is_failed(self):
+        self.assertEqual(perf._overall([], [], False), "failed")
+        self.assertEqual(perf._overall([], [], True), "failed")
+
+
+if __name__ == "__main__":
+    unittest.main()

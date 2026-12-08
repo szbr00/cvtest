@@ -6,6 +6,12 @@ import json
 import os
 import sys
 
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from cvdeploy.evidence import safe_text  # noqa: E402
+
 
 def _write(path, data):
     tmp = str(path) + ".tmp"
@@ -67,7 +73,7 @@ def main(argv=None):
             "case": str(test.get("name") or "fuse test"),
             "suite": "fuse",
             "status": "FAIL",
-            "error": str(test.get("error") or ""),
+            "error": safe_text(test.get("error") or ""),
             "group": "",
         })
 
@@ -91,7 +97,7 @@ def main(argv=None):
                 "case": "concurrent-io",
                 "suite": "concurrent-io",
                 "status": "FAIL",
-                "error": "concurrent I/O regression exited %d" % args.concurrent_rc,
+                "error": safe_text("concurrent I/O regression exited %d" % args.concurrent_rc),
                 "group": "",
             })
     _write(args.out, fragment)

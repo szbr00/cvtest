@@ -129,6 +129,16 @@ class ApplyToRunTest(unittest.TestCase):
         self.assertEqual(run["status"], "deploy_failed")
         self.assertEqual(len(run["suites"]), 1)
 
+    def test_baseline_counts_become_risks(self):
+        run = self._run()
+        nextest_merge.apply_to_run(
+            run, self._verdict("failed", "test_failures", known=2, new=1),
+            "nextest:ci", "r.json", "run.log", 5,
+        )
+        self.assertEqual(len(run["risks"]), 2)
+        self.assertTrue(run["risks"][0].startswith("2 nextest cases"))
+        self.assertLessEqual(max(len(risk) for risk in run["risks"]), 160)
+
 
 class MergeTest(unittest.TestCase):
     def setUp(self):

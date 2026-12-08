@@ -9,14 +9,12 @@ FIO. The gate stays report-only; status labels only mark rows for humans.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
-FAIL_VALUE_DELTA = -20.0
-DEGRADED_VALUE_DELTA = -10.0
-FAIL_P99_DELTA = 50.0
-DEGRADED_P99_DELTA = 15.0
+ITEM_RE = re.compile(r"^[A-Z][A-Za-z0-9 .-]{1,63}$")
 
 
 def _write(path, data):
@@ -27,65 +25,38 @@ def _write(path, data):
     os.replace(tmp, path)
 
 
-def _read_json(path):
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return None
+def _number(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    return None
 
 
-def _delta(value, base):
-    if not isinstance(value, (int, float)) or not isinstance(base, (int, float)) or not base:
-        return None
-    return (float(value) / float(base) - 1.0) * 100.0
+def _int(value):
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
 
 
-def _rate(value, base, fail_delta, degraded_delta):
-    delta = _delta(value, base)
-    if delta is None:
-        return "unknown"
-    if fail_delta is not None and delta <= fail_delta:
-        return "fail"
-    if degraded_delta is not None and delta <= degraded_delta:
-        return "degraded"
-    return "pass"
-
-
-def _row_status(value, p99, base):
-    if not base:
-        return "unknown"
-    value_status = _rate(value, base.get("value") or base.get("speed_gib_s"),
-                         FAIL_VALUE_DELTA, DEGRADED_VALUE_DELTA)
-    p99_delta = _delta(p99, base.get("p99_ms"))
-    if p99_delta is None:
-        return value_status
-    if p99_delta >= FAIL_P99_DELTA:
-        return "fail"
-    if p99_delta >= DEGRADED_P99_DELTA and value_status == "pass":
-        return "degraded"
-    return value_status
-
-
-def _metadata_rows(payload, baseline):
-    base = {item.get("item"): item for item in baseline.get("metadata") or [] if isinstance(item, dict)}
+def _metadata_rows(payload):
     rows = []
     for result in payload.get("results") or []:
         if not isinstance(result, dict):
             continue
         item = result.get("item")
+        if not isinstance(item, str) or not ITEM_RE.match(item):
+            continue
+        value = _number(result.get("value"))
         rows.append({
             "item": item,
-            "value": result.get("value"),
-            "value_unit": result.get("value_unit"),
-            "avg_cost": result.get("cost"),
-            "cost_unit": result.get("cost_unit"),
-            "p50_ms": result.get("latency_p50_ms"),
-            "p95_ms": result.get("latency_p95_ms"),
-            "p99_ms": result.get("latency_p99_ms"),
-            "max_ms": result.get("latency_max_ms"),
-            "samples": result.get("latency_samples"),
-            "errors": result.get("errors"),
-            "status": _row_status(result.get("value"), result.get("latency_p99_ms"), base.get(item)),
+            "value": value,
+            "value_unit": "ops/s" if value is not None else None,
+            "avg_cost_ms": _number(result.get("cost")),
+            "p50_ms": _number(result.get("latency_p50_ms")),
+            "p95_ms": _number(result.get("latency_p95_ms")),
+            "p99_ms": _number(result.get("latency_p99_ms")),
+            "max_ms": _number(result.get("latency_max_ms")),
+            "samples": _int(result.get("latency_samples")),
+            "errors": _int(result.get("errors")),
         })
     return rows
 
@@ -99,25 +70,25 @@ def _block_label(size):
     return "%dB" % size
 
 
-def _fio_rows(payload, baseline):
-    base = {item.get("item"): item for item in baseline.get("fio") or [] if isinstance(item, dict)}
+def _fio_rows(payload):
     rows = []
     for result in payload.get("tests") or []:
         if not isinstance(result, dict):
             continue
         name = "%s %s" % (result.get("item"), _block_label(result.get("block_size") or 0))
+        if not ITEM_RE.match(name):
+            continue
         rows.append({
             "item": name,
-            "speed_gib_s": result.get("speed_gib_s"),
-            "iops": result.get("iops"),
-            "avg_cost_ms": result.get("avg_cost_ms"),
-            "p50_ms": result.get("p50_ms"),
-            "p95_ms": result.get("p95_ms"),
-            "p99_ms": result.get("p99_ms"),
-            "max_ms": result.get("max_ms"),
-            "samples": result.get("samples"),
-            "errors": result.get("errors"),
-            "status": _row_status(result.get("speed_gib_s"), result.get("p99_ms"), base.get(name)),
+            "speed_gib_s": _number(result.get("speed_gib_s")),
+            "iops": _number(result.get("iops")),
+            "avg_cost_ms": _number(result.get("avg_cost_ms")),
+            "p50_ms": _number(result.get("p50_ms")),
+            "p95_ms": _number(result.get("p95_ms")),
+            "p99_ms": _number(result.get("p99_ms")),
+            "max_ms": _number(result.get("max_ms")),
+            "samples": _int(result.get("samples")),
+            "errors": _int(result.get("errors")),
         })
     return rows
 
@@ -130,13 +101,14 @@ def _run(cmd, log_path):
     return proc.returncode, proc.stdout or ""
 
 
-def _overall(rows):
-    statuses = {row.get("status") for row in rows}
-    if "fail" in statuses:
+def _overall(metadata, fio, complete):
+    if not complete:
         return "failed"
-    if "degraded" in statuses:
-        return "degraded"
-    return "passed"
+    # Row verdicts need the frozen baseline, which the report chain owns; the
+    # fragment only states that this run produced usable measurements.
+    if metadata or fio:
+        return "passed"
+    return "failed"
 
 
 def main(argv=None):
@@ -154,7 +126,6 @@ def main(argv=None):
     repo = Path(args.repo)
     cli = repo / "build" / "dist" / "bin" / "curvine-cli"
     fio_script = repo / "build" / "dist" / "tests" / "fio-bench.py"
-    baseline = _read_json(args.baseline) if args.baseline else {}
 
     meta_cmd = [
         str(cli), "bench",
@@ -191,24 +162,36 @@ def main(argv=None):
     if fio_payload is not None:
         (out_dir / "perf-fio.json").write_text(json.dumps(fio_payload, indent=2) + "\n")
 
-    metadata = _metadata_rows(meta_payload, baseline) if meta_payload else []
-    fio = _fio_rows(fio_payload, baseline) if fio_payload else []
-    status = _overall(metadata + fio)
-    if meta_payload is None or fio_payload is None:
-        status = "failed"
+    metadata = _metadata_rows(meta_payload) if meta_payload else []
+    fio = _fio_rows(fio_payload) if fio_payload else []
+    status = _overall(metadata, fio, meta_payload is not None and fio_payload is not None)
 
+    evidence = {}
+    for key, name in (("metadata_json", "perf-metadata.json"), ("fio_json", "perf-fio.json")):
+        if (out_dir / name).is_file():
+            evidence[key] = name
+
+    performance = {
+        "status": status,
+        "gate_mode": "report_only",
+        "context": {
+            "threads": args.threads,
+            "small_file_count": args.small_file_count,
+            "mount": "fuse",
+            "fs_type": "curvine",
+        },
+        "metadata": metadata,
+        "fio": fio,
+    }
+    if evidence:
+        performance["evidence"] = evidence
     fragment = {
         "profile": "perf-benchmark",
         "suites": [],
         "cases": [],
         "groups": [],
         "cleanup": "not_recorded",
-        "performance": {
-            "status": status,
-            "gate_mode": "report_only",
-            "metadata": metadata,
-            "fio": fio,
-        },
+        "performance": performance,
     }
     _write(args.out, fragment)
     print("[perf] status=%s, metadata=%d rows, fio=%d rows"

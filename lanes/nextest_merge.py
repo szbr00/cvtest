@@ -122,6 +122,15 @@ def apply_to_run(run, verdict, suite_name, result_rel, log_rel, duration_ms):
                 % (verdict["known"], verdict["new"],
                    verdict["counts"]["failed"], verdict["counts"]["total"]),
             }
+    risks = list(run.get("risks") or [])
+    if verdict["known"]:
+        risks.append("%d nextest cases remain in the known-failure baseline"
+                     % verdict["known"])
+    if verdict["new"]:
+        risks.append("%d nextest failures are not in the known-failure baseline"
+                     % verdict["new"])
+    if risks:
+        run["risks"] = risks[:8]
     return run["status"]
 
 

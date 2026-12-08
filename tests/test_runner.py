@@ -493,5 +493,59 @@ class RunnerFlowTest(unittest.TestCase):
         self.assertGreater(os.path.getsize(source_log), 0)
 
 
+class LtpEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        for name in os.listdir(self.tmp):
+            os.unlink(os.path.join(self.tmp, name))
+        os.rmdir(self.tmp)
+
+    def _result(self, log_text, cases):
+        log_path = os.path.join(self.tmp, "runltp.log")
+        with open(log_path, "w", encoding="utf-8") as handle:
+            handle.write(log_text)
+        json_path = os.path.join(self.tmp, "result.json")
+        with open(json_path, "w", encoding="utf-8") as handle:
+            json.dump({"return_code": 1, "log_file": log_path,
+                       "test_cases": cases}, handle)
+        return json_path
+
+    def test_exclusions_and_report_consistency(self):
+        cases = [{"name": "gf01", "status": "FAILED"},
+                 {"name": "chmod01", "status": "FAILED"}]
+        path = self._result(
+            "startup='now'\ntag=gf01 stat=1 core=no\ntag=chmod01 stat=1 core=no\n", cases
+        )
+        counts, failed_cases = runner._ltp_evidence(path, "ltp:posix-cv-smoke", 2)
+        self.assertEqual(counts["real_failed"], 1)
+        self.assertEqual(counts["report_errors"], 0)
+        self.assertEqual(counts["source_failed"], 2)
+        self.assertEqual([case["case"] for case in failed_cases], ["chmod01", "gf01"])
+        self.assertEqual(failed_cases[0]["group"], "g-ltp-posix-cv-smoke")
+
+    def test_log_and_result_disagreement_counts(self):
+        cases = [{"name": "gf01", "status": "FAILED"},
+                 {"name": "chmod01", "status": "FAILED"}]
+        path = self._result(
+            "startup='now'\ntag=gf01 stat=1 core=no\ntag=chmod01 stat=0 core=no\n", cases
+        )
+        counts, _ = runner._ltp_evidence(path, "ltp:posix-cv-smoke", 2)
+        self.assertEqual(counts["report_errors"], 1)
+        self.assertEqual(counts["source_failed"], 1)
+
+    def test_attribution_groups_every_case(self):
+        suites = [{
+            "suite": "ltp:posix-cv-smoke",
+            "failed_cases": [{"case": "gf20", "group": "g-ltp-posix-cv-smoke"}],
+        }]
+        groups, risks = runner._attribution(suites)
+        self.assertEqual(groups[0]["id"], "g-ltp-posix-cv-smoke")
+        self.assertEqual(groups[0]["cases"], ["gf20"])
+        self.assertEqual(groups[0]["class"], "unknown_failure")
+        self.assertLessEqual(len(risks[0]), 160)
+
+
 if __name__ == "__main__":
     unittest.main()
