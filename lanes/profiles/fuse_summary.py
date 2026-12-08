@@ -10,7 +10,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from cvdeploy.evidence import safe_text  # noqa: E402
+from cvdeploy.evidence import key_error, safe_text  # noqa: E402
 
 
 def _write(path, data):
@@ -73,7 +73,7 @@ def main(argv=None):
             "case": str(test.get("name") or "fuse test"),
             "suite": "fuse",
             "status": "FAIL",
-            "error": safe_text(test.get("error") or ""),
+            "error": key_error(test.get("error") or ""),
             "group": "",
         })
 

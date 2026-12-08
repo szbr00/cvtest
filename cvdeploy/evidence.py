@@ -15,11 +15,52 @@ FORBIDDEN = (
     re.compile(r"://"),
     re.compile(r"sha256:"),
     re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"),
-    re.compile(r"(?:^|\s)/(?!/)"),
+    re.compile(r"(?:^|[\s(\[])/(?!/)[A-Za-z0-9._-]+(?:/|\b)"),
     re.compile(r"\b[0-9a-f]{7,}\b", re.IGNORECASE),
 )
 STAT_RE = re.compile(r"tag=([^\s]+).*?stat=(\d+)")
+TAG_RE = re.compile(r"^tag=(\S+)")
 SKIP_STAT = 32
+OUTPUT_START = "<<<test_output>>>"
+OUTPUT_END = "<<<test_end>>>"
+TEST_START = "<<<test_start>>>"
+# runltp prints these between the tag line and the test output; they carry the
+# absolute path of the test binary, so they never describe a failure.
+LTP_HEADER_RE = re.compile(r"^(?:cmdline|contacts|analysis|confid|generation|tags)=")
+PANIC_PREFIX_RE = re.compile(r"^.*?\bpanicked at\s+\S+?:\s*", re.IGNORECASE)
+LOCATION_RE = re.compile(r"^[A-Za-z0-9_.\-]+\.(?:c|h|rs|py):\d+(?::\d+)?\.?\s*")
+# A crate path inside a message (curvine-master/src/master.rs:159) is not an
+# absolute path, so no FORBIDDEN rule catches it; it still maps the checkout.
+SOURCE_PATH_RE = re.compile(
+    r"\b[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+\.\w+:\d+(?::\d+)?")
+# A source path removed from `Error( (path) )` leaves a space-only group, while
+# `mmap()` has no whitespace inside and must survive.
+EMPTY_SPACED_PARENS_RE = re.compile(r"\(\s+\)")
+TRAILING_TIDY_RE = re.compile(r"[\s,;:]+$")
+TRAILING_STOPWORD_RE = re.compile(
+    r"(?:\s+(?:a|an|the|and|or|of|to|in|for|on|at|by|with|is|are|that|will))+$",
+    re.IGNORECASE,
+)
+METRIC_RE = re.compile(r"\b(?:tag|stime|dur|exit|stat|core|cu|cs|conf|pid)=")
+NOISE_RE = re.compile(r"^(?:left|right|note|location|version|stack backtrace)\b", re.IGNORECASE)
+HINT_RE = re.compile(
+    r"TFAIL|TBROK|TWARN|TERR|panick|assert|fail|error|denied|refused|timeout|mismatch",
+    re.IGNORECASE,
+)
+MIN_KEY_ERROR = 8
+
+
+def _drop_unbalanced(text):
+    """Cut back to the last balanced clause.
+
+    A log line cut at the length limit, or stripped of the source path inside a
+    parenthesised argument, ends with an opening bracket that reads as damage.
+    """
+    text = TRAILING_TIDY_RE.sub("", text)
+    while text.count("(") > text.count(")"):
+        cut = text.rfind("(")
+        text = TRAILING_TIDY_RE.sub("", text[:cut])
+    return text
 
 
 def safe_text(value, limit=80):
@@ -31,8 +72,40 @@ def safe_text(value, limit=80):
     if len(text) > limit:
         cut = text.rfind(" ", limit // 2, limit)
         text = text[:cut] if cut > 0 else text[:limit]
-        text = text.rstrip()
+        # A cut that lands on "the" reads as a broken sentence in the report.
+        text = TRAILING_STOPWORD_RE.sub("", _drop_unbalanced(text))
     return text
+
+
+def key_error(value, limit=80):
+    """Return the sentence that explains a failure, or an empty string.
+
+    runltp puts the reason in its own output block and prefixes it with the
+    source file; a Rust panic prefixes it with the thread name, the pid and a
+    workspace path. Those prefixes are exactly what a public report may not
+    quote, so the reason is read out of the line rather than passed through as
+    a whole log record.
+    """
+    fallback = ""
+    for raw in str(value or "").splitlines():
+        line = SOURCE_PATH_RE.sub(" ", METRIC_RE.sub(" ",
+            PANIC_PREFIX_RE.sub(" ", LOCATION_RE.sub("", raw))))
+        while True:
+            stripped = EMPTY_SPACED_PARENS_RE.sub("", line)
+            if stripped == line:
+                break
+            line = stripped
+        line = _drop_unbalanced(line)
+        if NOISE_RE.match(line.strip()):
+            continue
+        candidate = safe_text(line, limit)
+        if not candidate or len(candidate) < MIN_KEY_ERROR:
+            continue
+        if HINT_RE.search(raw):
+            return candidate
+        if not fallback:
+            fallback = candidate
+    return fallback
 
 
 def slug(value):
@@ -64,11 +137,13 @@ def ltp_exclusions(cvtest_root):
 
 
 def parse_ltp_cases(log_path, return_code, fallback):
-    """Parse runltp's log into {tag: (status, raw line)}.
+    """Parse runltp's log into {tag: (status, detail)}.
 
     runltp writes the test's own exit code into stat; 0 passes, 32 (TCONF) is
     a skip, everything else fails. Only the last startup= block counts so a
-    repeated tag keeps its latest result.
+    repeated tag keeps its latest result. The detail is the test's own output
+    block when the log carries one: the summary line only holds counters, and
+    the reason for a failure is printed inside the block.
     """
     cases = {}
     try:
@@ -81,18 +156,35 @@ def parse_ltp_cases(log_path, return_code, fallback):
         if lines[index].strip().startswith("startup="):
             start = index + 1
             break
+    tag = None
+    output = []
     for line in lines[start:]:
-        match = STAT_RE.search(line)
-        if not match:
+        text = line.strip()
+        if text.startswith(TEST_START) or text.startswith(OUTPUT_END):
+            tag, output = None, []
             continue
-        stat = int(match.group(2))
-        if stat == 0:
-            status = "PASSED"
-        elif stat == SKIP_STAT:
-            status = "SKIPPED"
-        else:
-            status = "FAILED"
-        cases[match.group(1)] = (status, line.strip())
+        if text == OUTPUT_START:
+            output = []
+            continue
+        match = STAT_RE.search(line)
+        if match:
+            stat = int(match.group(2))
+            if stat == 0:
+                status = "PASSED"
+            elif stat == SKIP_STAT:
+                status = "SKIPPED"
+            else:
+                status = "FAILED"
+            cases[match.group(1)] = (status, "\n".join(output).strip() or text)
+            output = []
+            continue
+        tag_match = TAG_RE.match(line)
+        if tag_match:
+            tag, output = tag_match.group(1), []
+            continue
+        if tag is None or LTP_HEADER_RE.match(text):
+            continue
+        output.append(text)
     if not cases:
         cases[fallback] = ("PASSED" if return_code == 0 else "FAILED", "no test cases in log")
     return cases

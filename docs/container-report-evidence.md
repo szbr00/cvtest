@@ -145,9 +145,11 @@ case 留空 `group`，链路侧计入"未分类"并把归因门禁判为 FAIL。
 
 ## E. 白名单口径（链路侧已定稿）
 
-公开报告禁止出现原始错误文本、路径、IP、commit、digest（`FORBIDDEN` 规则在
-`tools/render_public_report.py`）。legacy 的 `Key error` 列和 root-cause 分组描述要
-保留，因此单独定了一个更严的证据白名单，测试侧写盘前按它自查即可：
+公开报告禁止出现原始错误文本、路径、IP、commit、digest：拒绝规则在两处且必须同形，
+写盘端 `cvdeploy/evidence.py` 的 `FORBIDDEN` 与接收端 `tools/render_public_report.py`
+的 `FORBIDDEN` + `HEX_BLOB_RE`（后者把 7 位以上、含字母的十六进制串当 commit/digest）。
+legacy 的 `Key error` 列和 root-cause 分组描述要保留，因此单独定了一个更严的证据白名单，
+测试侧写盘前按它自查即可：
 
 - 长度：`error`、`hypothesis`、`recommendation` ≤80 字符，`risks` 每条 ≤160 字符；
   超出部分链路侧会截断，截出来像半句话，所以请测试侧自己写好再落盘。
@@ -163,19 +165,19 @@ case 留空 `group`，链路侧计入"未分类"并把归因门禁判为 FAIL。
 写盘侧 `489c1fc` 的产出已用真实 run 目录灌过整条链路：schema 通过、容器报告六节齐全
 （Failure analysis / Failed case summary / reconciliation 的 Source failures 列 /
 Related issue / Risks / Failure attribution 门禁行 PASS）、发送端与接收端校验器都接收。
-下面四条是链路侧看不到、只有测试侧能修的，按影响排序。
+下面四条是链路侧看不到、只有写盘侧能修的，按影响排序；前三条链路侧已代为落盘。
 
-1. **LTP 的 `error` 恒为空**。`parse_ltp_cases` 把汇总行整条存成 error，而汇总行里有
+1. **LTP 的 `error` 恒为空**（已修，见 G.1）。`parse_ltp_cases` 把汇总行整条存成 error，而汇总行里有
    `stime=1796695120`——E 节的 hex 规则把 7 位以上纯数字也当可疑 commit，整条被丢。
    legacy 的 `Key error` 列取的是失败原因短句，在 runltp 日志里位于 `<<<test_output>>>`
    块内的 `TFAIL :` / `TBROK :` 行，不在汇总行。建议按 tag 关联那段输出、只取 marker
    之后的短句再白名单；否则这一列永远是 `-`。
-2. **写盘白名单漏了括号后的路径**。E 节示例 `(?:^|\s)/(?!/)` 只在斜杠前是空白时判定
+2. **写盘白名单漏了括号后的路径**（已修，见 G.2）。E 节示例 `(?:^|\s)/(?!/)` 只在斜杠前是空白时判定
    绝对路径，`chown(/mnt/curvine/acl01XYZ) failed` 原样通过并被当作"按 E 节写好即可
    发布"落盘；链路侧已兜住（整条丢弃），但结果是信息丢失而不是发布风险。把规则改成
    与 `tools/render_public_report.py` 的 `FORBIDDEN` 一致：
    `(?:^|[\s(\[])/(?!/)[A-Za-z0-9._-]+(?:/|\b)`。
-3. **nextest 只写了 `risks`，没有 `failed_cases` / `source_failed`**。Failed case
+3. **nextest 只写了 `risks`，没有 `failed_cases` / `source_failed`**（已修，见 G.3）。Failed case
    summary 与归因门禁目前只覆盖 LTP，legacy 里 nextest 用例的 Key error 与分组没有对应
    行。用例名已经在 `known_failures.json` 里，链路侧已能读它出 New/Known 列表；差的是
    把每个失败用例的短句和 group 落到 `suites[].failed_cases[]`。
@@ -187,3 +189,40 @@ Related issue / Risks / Failure attribution 门禁行 PASS）、发送端与接�
 
 链路侧本轮配套修复（无需测试侧改动）：full-chain 渲染器跟上了字段改名
 （`avg_cost_ms`）并按基线阈值自行计算单行状态；绝对路径判定不再依赖根目录清单。
+
+## G. F.1–F.3 的修复落盘（2026-12-08，链路侧代做）
+
+前三条已由链路侧改在写盘文件里，测试侧不需要再动 `cvdeploy/evidence.py`、
+`lanes/nextest_merge.py`、`lanes/profiles/ltp_runner.py`。
+
+1. **LTP 的 `error`**：`parse_ltp_cases` 现在返回 `{tag: (status, detail)}`，detail 取该
+   tag 自己的 `<<<test_output>>>` 块（跳过 `cmdline=` / `contacts=` / `analysis=` 这些带
+   二进制绝对路径的头行），没有块才退回汇总行。写盘处改用新的 `evidence.key_error()`：
+   先剥掉 `file.c:120:` 前缀、`thread '…' (pid) panicked at <路径>:` 前缀和 `stat=` 这类
+   计数对，再逐行取第一条含 `TFAIL/TERR/panick/assert/fail/error/…` 的短句；括号被剥空
+   时整段回退，截断结尾的虚词（`the`、`of` 等）一并去掉，避免报告里出现半句话。
+   调用点：`cvdeploy/runner.py`、`lanes/profiles/ltp_runner.py`、
+   `lanes/profiles/daily_summary.py`、`lanes/profiles/fuse_summary.py`。
+2. **写盘白名单**：`cvdeploy/evidence.py` 的路径规则换成接收端同形的
+   `(?:^|[\s(\[])/(?!/)[A-Za-z0-9._-]+(?:/|\b)`，不再依赖根目录清单；
+   `chown(/nvme1/acl01XYZ) failed` 现在两端都判为路径。单位里的斜杠（`GiB/s`、
+   `ops/s`）不受影响，已有用例守住。
+3. **nextest 的用例明细**：`lanes/nextest_merge.py` 解析 `junit.xml`（自闭合的
+   `<testcase/>` 不当开标签，避免把下一个用例的失败体算到通过用例头上），按
+   `package::test_file::test_case` → 逐级回退匹配失败正文，写
+   `suites[].failed_cases[]`（`case` / `suite` / `status` / `error` / `group`）、
+   `counts.source_failed` 与按 crate 归并的 `failure_groups[]`（全在基线内 =
+   `pre_existing_failure`/`high`，出现 `new_cases` = `unknown_failure`/`low`）。
+   用例名与组 id 都按 schema 的 `caseName` / `groupId` 形状截断，超过 200 字符的用例名
+   直接不进明细。
+4. 渲染端补一处：`### New failures` 只在**没有** `known_failures.json` 时才退回原始失败
+   列表，否则 known-only 的 run 会把自己的基线用例发布成新回归。
+
+验证：真实 run 目录重跑 `lanes/nextest_merge.py` 后 schema 通过，报告拿到 11 条用例、
+3 个分组、`source_failed: 11`，`Failed case summary` 的 Key error 列不再是 `-`
+（`assertion left right failed`、`Error: NotLeaderMaster`），发送端 `validate_document`
+与接收端 `validate_report.py` 都接收；runltp 侧用同格式日志验证
+`fetch01 → fetch01 1 TFAIL : fetch01.c:151: fetch() failed, errno 5 (Input/output error)`。
+`bash tests/run.sh` 全绿。F.4（容器 lane 的 `performance` 生产者与 `suites_expected`）
+仍未落盘。
+

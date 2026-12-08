@@ -438,6 +438,30 @@ class RenderTest(unittest.TestCase):
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 
+    def test_known_case_record_is_not_listed_as_new(self):
+        case = "pkg::test_file::test_00"
+        known_only = {"failed": 1, "known": 1, "new": 0,
+                      "known_cases": [case], "new_cases": [], "stale_entries": []}
+        failed = [{"case": case, "suite": "nextest:ci-no-ufs", "status": "FAIL",
+                   "error": "snapshot marker missing", "group": "g-known-snapshot"}]
+        run_dir, run = make_run(self.tmp, status="known_failures", suites=[
+            suite("nextest", "ci-no-ufs", "failed",
+                  {"total": 4020, "passed": 4019, "failed": 1, "skipped": 0},
+                  result=NEXTEST_KNOWN_ONLY, classified=known_only,
+                  failed_cases=failed),
+        ])
+        run["failure_groups"] = [{
+            "id": "g-known-snapshot", "class": "pre_existing_failure",
+            "layer": "product", "confidence": "high",
+            "hypothesis": "snapshot marker is rebuilt after restart",
+            "recommendation": "rerun the recovery test",
+        }]
+        text, meta = self.render(run_dir, run)
+        self.assertIn("### New failures\n\nNo new failures.", text)
+        self.assertIn("### Known failures\n\n- " + case, text)
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+        self.assert_public(text)
+
     def test_date_is_utc_start_date(self):
         run_dir, run = make_run(self.tmp, started="2026-12-07T18:30:00Z")
         _, meta = self.render(run_dir, run)

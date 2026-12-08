@@ -25,6 +25,24 @@ class SafeTextTest(unittest.TestCase):
         ):
             self.assertEqual(evidence.safe_text(raw), "", raw)
 
+    def test_a_mount_under_an_unlisted_root_is_still_a_path(self):
+        # The lane invents mount names, so a path cannot be recognised by its
+        # first segment alone, and runltp prints it inside a call.
+        for raw in ("chown(/nvme1/acl01XYZ) failed", "open /curvine-data/x failed"):
+            self.assertEqual(evidence.safe_text(raw), "", raw)
+
+    def test_a_unit_slash_is_not_a_path(self):
+        self.assertEqual(evidence.safe_text("throughput under 10 GiB/s"),
+                         "throughput under 10 GiB/s")
+
+    def test_truncation_never_leaves_a_dangling_clause(self):
+        text = evidence.safe_text(
+            "journal replay mismatch on the snapshot marker (restored twelve entries "
+            "before the follower aborted the recovery", 80)
+        self.assertLessEqual(len(text), 80)
+        self.assertNotIn("(", text)
+        self.assertFalse(text.endswith(" the"))
+
     def test_long_text_is_truncated_at_a_word(self):
         text = evidence.safe_text("alpha beta " * 20, 40)
         self.assertLessEqual(len(text), 40)
@@ -64,6 +82,57 @@ class LtpParseTest(unittest.TestCase):
     def test_empty_log_uses_return_code(self):
         self.assertEqual(self.parse("", 0)["suite"][0], "PASSED")
         self.assertEqual(self.parse("", 1)["suite"][0], "FAILED")
+
+    def test_the_output_block_is_the_detail(self):
+        cases = self.parse(
+            "startup='now'\n"
+            "<<<test_start>>>\n"
+            "tag=mmap06 stime=1796695120\n"
+            'cmdline="/opt/ltp/testcases/bin/mmap06"\n'
+            "analysis=exit\n"
+            "<<<test_output>>>\n"
+            "mmap06       1  TINFO  :  Using /mnt/curvine/ltp-ABC as tmpdir\n"
+            "mmap06       1  TFAIL  :  mmap06.c:120: mmap() failed, errno 12\n"
+            "tag=mmap06 stime=1796695120 dur=0 exit=exited stat=1 core=no cu=5 cs=12\n"
+            "<<<test_end>>>\n"
+        )
+        self.assertEqual(cases["mmap06"][0], "FAILED")
+        self.assertIn("mmap() failed, errno 12", cases["mmap06"][1])
+        self.assertNotIn("/opt/ltp", cases["mmap06"][1])
+
+    def test_tconf_is_a_skip_with_its_own_reason(self):
+        cases = self.parse(
+            "startup='now'\n<<<test_start>>>\ntag=growfiles01 stime=1\n"
+            "<<<test_output>>>\n"
+            "growfiles01  1  TCONF  :  growfiles.c:1700: Filesystem does not support XFS\n"
+            "tag=growfiles01 stime=1 dur=0 exit=exited stat=32 core=no cu=1 cs=1\n"
+            "<<<test_end>>>\n"
+        )
+        self.assertEqual(cases["growfiles01"][0], "SKIPPED")
+
+
+class KeyErrorTest(unittest.TestCase):
+    def test_ltp_reason_is_kept(self):
+        self.assertEqual(
+            evidence.key_error("mmap06 1 TFAIL : mmap06.c:120: mmap() failed, errno 12"),
+            "mmap06 1 TFAIL : mmap06.c:120: mmap() failed, errno 12")
+
+    def test_rust_panic_keeps_the_assertion(self):
+        raw = ("thread 'round_trip' (33867) panicked at "
+               "crates/common/curvine-proto/tests/proto_pipeline_test.rs:73:5:\n"
+               "assertion `left == right` failed\n"
+               '  left: "192.168.1.2"\n'
+               ' right: "192.0.2.2"\n')
+        self.assertEqual(evidence.key_error(raw), "assertion left right failed")
+
+    def test_a_source_path_inside_the_message_is_removed(self):
+        self.assertEqual(
+            evidence.key_error("Error: NotLeaderMaster( (curvine-master/src/master/x.rs:159)"),
+            "Error: NotLeaderMaster")
+
+    def test_a_summary_line_is_not_a_reason(self):
+        self.assertEqual(evidence.key_error(
+            "tag=access01 stime=1796695120 dur=0 exit=exited stat=1 core=no cu=1 cs=1"), "")
 
 
 class ExclusionsTest(unittest.TestCase):

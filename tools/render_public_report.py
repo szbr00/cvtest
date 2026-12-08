@@ -877,8 +877,14 @@ def render(run, run_dir, profiles=None, baseline=None):
                 if group["issue"]:
                     lines.append("- Issue: **%s**" % group["issue"])
                 lines.append("")
+        # A known-only suite has an empty new_cases list, not a missing one: only a
+        # suite with no classification file falls back to the raw failures, or the
+        # known cases would be published as regressions.
         new_cases = _unique(
-            case for item in details for case in (item["new_cases"] or item["failed_cases"]))
+            case for item in details
+            for case in (item["new_cases"]
+                         if item["known"] is not None or item["new"] is not None
+                         else item["failed_cases"]))
         known_cases = _unique(case for item in details for case in item["known_cases"])
         lines += _case_section(
             "New failures", new_cases, len(new_cases),

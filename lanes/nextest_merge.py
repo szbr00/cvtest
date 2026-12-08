@@ -11,12 +11,25 @@ container shell can use it directly.
 """
 
 import argparse
+import html
 import json
 import os
+import re
 import sys
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from cvdeploy import evidence  # noqa: E402
 
 SUITE_FAILED = 1
 SUITE_PASSED = 0
+MAX_FAILED_CASES = 200
+MAX_CASE_NAME = 200
+JUNIT_CASE_RE = re.compile(r"<testcase\b([^>]*?)(?:/>|>(.*?)</testcase>)", re.S)
+JUNIT_ATTR_RE = re.compile(r'\b(name|classname)="([^"]*)"')
+JUNIT_FAILURE_RE = re.compile(r"<(?:failure|error)\b[^>]*>(.*?)</(?:failure|error)>", re.S)
 
 
 def _load(path):
@@ -34,7 +47,95 @@ def _int(value, default=0):
     return max(int(value), 0)
 
 
-def classify(summary, classification, test_rc):
+def junit_failures(path):
+    """Return ({junit name: raw failure body}, number of failed cases).
+
+    The junit report is the log-side source: a case listed as failed by
+    nextest but missing here (or the reverse) is what the reconciliation
+    column in the public report shows.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return {}, None
+    bodies = {}
+    failures = 0
+    for attrs, block in JUNIT_CASE_RE.findall(text):
+        body = JUNIT_FAILURE_RE.search(block or "")
+        if not body:
+            continue
+        failures += 1
+        pairs = dict(JUNIT_ATTR_RE.findall(attrs))
+        name = pairs.get("name")
+        if name:
+            bodies[name] = html.unescape(body.group(1))
+    return bodies, failures
+
+
+def _lookup(failures, package, test_file, test_case):
+    for key in ("%s::%s::%s" % (package, test_file, test_case),
+                "%s::%s" % (package, test_case),
+                "%s::%s" % (test_file, test_case),
+                test_case):
+        if key in failures:
+            return failures[key]
+    return ""
+
+
+def _case_evidence(summary, classification, failures, suite_name):
+    """Per-case detail and root-cause groups for the public report.
+
+    A case in the curated baseline is a known product failure with a confirmed
+    attribution; a new one is deliberately unknown until someone reads the log.
+    """
+    known = set(classification.get("known_cases") or [])
+    new = set(classification.get("new_cases") or [])
+    packages = {}
+    cases = []
+    for case in summary.get("test_cases") or []:
+        if not isinstance(case, dict):
+            continue
+        if str(case.get("status") or "").upper() not in ("FAILED", "FAIL"):
+            continue
+        package = str(case.get("package") or "")
+        test_file = str(case.get("test_file") or "")
+        test_case = str(case.get("test_case") or case.get("name") or "")
+        name = "::".join(part for part in (package, test_file, test_case) if part)
+        group = ("g-nextest-" + evidence.slug(package))[:62].rstrip("-._")
+        collected = packages.setdefault(group, {"name": package, "cases": [], "new": 0})
+        collected["cases"].append(name)
+        if name in new or test_case in new:
+            collected["new"] += 1
+        if len(name) > MAX_CASE_NAME:
+            continue
+        cases.append({
+            "case": name,
+            "suite": suite_name,
+            "status": "FAIL",
+            "error": evidence.key_error(
+                _lookup(failures, package, test_file, test_case)),
+            "group": group,
+        })
+    groups = []
+    for group_id, collected in packages.items():
+        pre_existing = not collected["new"]
+        count = len(collected["cases"])
+        groups.append({
+            "id": group_id,
+            "class": "pre_existing_failure" if pre_existing else "unknown_failure",
+            "layer": "product",
+            "confidence": "high" if pre_existing else "low",
+            "hypothesis": evidence.safe_text(
+                "%s reports %d failing tests" % (collected["name"] or "nextest", count)),
+            "recommendation": evidence.safe_text(
+                "rerun %s and check it against the baseline" % (collected["name"] or "nextest")),
+            "cases": collected["cases"][:MAX_FAILED_CASES],
+        })
+    return cases[:MAX_FAILED_CASES], groups
+
+
+def classify(summary, classification, test_rc, junit=None, suite_name="nextest"):
     """Return the suite verdict and counters from the nextest evidence."""
     total = _int(summary.get("total_tests"))
     passed = _int(summary.get("passed_tests"))
@@ -75,6 +176,8 @@ def classify(summary, classification, test_rc):
             rate = float(passed) / float(total) if total else 0.0
         rate = min(max(rate, 0.0), 1.0)
 
+    bodies, logged = junit if junit else ({}, None)
+    failed_cases, groups = _case_evidence(summary, classification, bodies, suite_name)
     return {
         "status": status,
         "reason": reason,
@@ -84,6 +187,9 @@ def classify(summary, classification, test_rc):
         "new": new,
         "stale": stale,
         "has_summary": have_summary,
+        "failed_cases": failed_cases,
+        "groups": groups,
+        "source_failed": logged,
     }
 
 
@@ -104,6 +210,10 @@ def apply_to_run(run, verdict, suite_name, result_rel, log_rel, duration_ms):
             "stale": verdict["stale"],
         },
     }
+    if verdict.get("failed_cases"):
+        entry["failed_cases"] = verdict["failed_cases"][:MAX_FAILED_CASES]
+    if verdict.get("source_failed") is not None:
+        entry["counts"]["source_failed"] = verdict["source_failed"]
     run.setdefault("suites", []).append(entry)
     current = run.get("status")
     if current in (None, "passed"):
@@ -122,6 +232,15 @@ def apply_to_run(run, verdict, suite_name, result_rel, log_rel, duration_ms):
                 % (verdict["known"], verdict["new"],
                    verdict["counts"]["failed"], verdict["counts"]["total"]),
             }
+    groups = verdict.get("groups") or []
+    if groups:
+        declared = list(run.get("failure_groups") or [])
+        seen = {group.get("id") for group in declared}
+        for group in groups:
+            if group.get("id") not in seen:
+                declared.append(group)
+                seen.add(group.get("id"))
+        run["failure_groups"] = declared[:40]
     risks = list(run.get("risks") or [])
     if verdict["known"]:
         risks.append("%d nextest cases remain in the known-failure baseline"
@@ -143,7 +262,10 @@ def merge(nextest_dir, run_json, duration_ms, test_rc, profile):
 
     summary = _load(summary_path)
     classification = _load(known_path)
-    verdict = classify(summary, classification, test_rc)
+    suite_name = "nextest:" + profile
+    junit_path = os.path.join(suite_dir, "junit.xml")
+    junit = junit_failures(junit_path) if os.path.isfile(junit_path) else None
+    verdict = classify(summary, classification, test_rc, junit, suite_name)
 
     result = {
         "status": verdict["status"],
@@ -160,7 +282,6 @@ def merge(nextest_dir, run_json, duration_ms, test_rc, profile):
     if os.path.isfile(run_json):
         run = _load(run_json)
         base = os.path.dirname(os.path.abspath(run_json))
-        suite_name = "nextest:" + profile
         status = apply_to_run(
             run,
             verdict,

@@ -209,7 +209,7 @@ def _ltp_evidence(json_path, suite, failed_count):
             "case": name,
             "suite": suite,
             "status": "FAIL",
-            "error": evidence.safe_text(log_failed.get(name, "")),
+            "error": evidence.key_error(log_failed.get(name, "")),
             "group": group,
         }
         for name in sorted(set(log_failed) | reported_failed)

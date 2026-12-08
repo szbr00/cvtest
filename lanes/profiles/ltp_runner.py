@@ -130,7 +130,7 @@ def run_suite(name, args, out_dir):
             "case": case,
             "suite": "ltp:%s" % name,
             "status": "FAIL",
-            "error": evidence.safe_text(detail),
+            "error": evidence.key_error(detail),
             "group": group,
         })
     suite = {

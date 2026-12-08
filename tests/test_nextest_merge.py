@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -20,6 +21,120 @@ def summary(total, passed, failed, skipped=0):
         "failed_tests": failed,
         "skipped_tests": skipped,
     }
+
+
+CASE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
+GROUP_ID_RE = re.compile(r"^g-[a-z0-9][a-z0-9._-]{0,60}$")
+
+# The crate path, the thread name and the compared addresses are what a public
+# report may not quote, so the bodies are shaped the way nextest writes them.
+JUNIT = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="3" failures="2">
+  <testsuite name="curvine-proto" tests="2" failures="1">
+    <testcase name="round_trip" classname="curvine-proto" time="0.1">
+      <failure message="test failed">thread &#39;round_trip&#39; (33867) panicked at crates/common/curvine-proto/tests/proto_pipeline_test.rs:73:5:
+assertion `left == right` failed
+  left: "192.168.1.2"
+ right: "192.0.2.2"
+note: run with `RUST_BACKTRACE=1` environment variable</failure>
+    </testcase>
+    <testcase name="ok" classname="curvine-proto" time="0.1"/>
+  </testsuite>
+  <testsuite name="curvine-raft" tests="1" failures="1">
+    <testcase name="lib::leader_step_down" classname="curvine-raft" time="0.2">
+      <failure message="test failed">Error: NotLeaderMaster( (curvine-master/src/master.rs:159) )
+</failure>
+    </testcase>
+  </testsuite>
+</testsuites>
+"""
+
+FAILED_SUMMARY = dict(
+    summary(3, 1, 2),
+    test_cases=[
+        {"package": "curvine-proto", "test_file": "proto_pipeline_test",
+         "test_case": "round_trip", "status": "FAILED"},
+        {"package": "curvine-raft", "test_file": "lib",
+         "test_case": "leader_step_down", "status": "FAILED"},
+        {"package": "curvine-proto", "test_file": "proto_pipeline_test",
+         "test_case": "ok", "status": "PASSED"},
+    ],
+)
+MIXED_CLASSIFICATION = {
+    "known": 1, "new": 1,
+    "known_cases": ["curvine-proto::proto_pipeline_test::round_trip"],
+    "new_cases": ["curvine-raft::lib::leader_step_down"],
+    "stale_entries": [],
+}
+
+
+class JunitTest(unittest.TestCase):
+    def test_names_are_unescaped_and_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "junit.xml")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(JUNIT)
+            bodies, failures = nextest_merge.junit_failures(path)
+        self.assertEqual(failures, 2)
+        self.assertEqual(sorted(bodies), ["lib::leader_step_down", "round_trip"])
+        self.assertIn("thread 'round_trip'", bodies["round_trip"])
+
+    def test_a_missing_report_is_not_a_failure(self):
+        self.assertEqual(nextest_merge.junit_failures("/nonexistent/junit.xml"),
+                         ({}, None))
+
+
+class CaseEvidenceTest(unittest.TestCase):
+    def verdict(self, junit=True, suite_name="nextest:ci"):
+        payload = None
+        if junit:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "junit.xml")
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(JUNIT)
+                payload = nextest_merge.junit_failures(path)
+        return nextest_merge.classify(FAILED_SUMMARY, MIXED_CLASSIFICATION, 100,
+                                      payload, suite_name)
+
+    def test_every_failed_case_carries_a_key_error(self):
+        verdict = self.verdict()
+        cases = {item["case"]: item for item in verdict["failed_cases"]}
+        self.assertEqual(sorted(cases), [
+            "curvine-proto::proto_pipeline_test::round_trip",
+            "curvine-raft::lib::leader_step_down",
+        ])
+        self.assertEqual(cases["curvine-proto::proto_pipeline_test::round_trip"]["error"],
+                         "assertion left right failed")
+        self.assertEqual(cases["curvine-raft::lib::leader_step_down"]["error"],
+                         "Error: NotLeaderMaster")
+        for case in verdict["failed_cases"]:
+            self.assertTrue(CASE_NAME_RE.match(case["case"]), case["case"])
+            self.assertTrue(GROUP_ID_RE.match(case["group"]), case["group"])
+            self.assertEqual(case["suite"], "nextest:ci")
+
+    def test_the_log_side_count_is_reported_for_reconciliation(self):
+        self.assertEqual(self.verdict()["source_failed"], 2)
+        self.assertIsNone(self.verdict(junit=False)["source_failed"])
+
+    def test_a_package_groups_known_and_new_cases_apart(self):
+        verdict = self.verdict()
+        groups = {group["id"]: group for group in verdict["groups"]}
+        self.assertEqual(len(groups), 2)
+        proto = groups["g-nextest-curvine-proto"]
+        self.assertEqual(proto["class"], "pre_existing_failure")
+        self.assertEqual(proto["confidence"], "high")
+        self.assertEqual(proto["cases"],
+                         ["curvine-proto::proto_pipeline_test::round_trip"])
+        raft = groups["g-nextest-curvine-raft"]
+        self.assertEqual(raft["class"], "unknown_failure")
+        self.assertEqual(raft["confidence"], "low")
+        self.assertIn("curvine-raft reports 1 failing tests", raft["hypothesis"])
+        self.assertTrue(raft["recommendation"])
+
+    def test_a_run_without_failures_has_no_case_detail(self):
+        verdict = nextest_merge.classify(summary(3, 3, 0), {}, 0)
+        self.assertEqual(verdict["failed_cases"], [])
+        self.assertEqual(verdict["groups"], [])
 
 
 class ClassifyTest(unittest.TestCase):
@@ -139,6 +254,33 @@ class ApplyToRunTest(unittest.TestCase):
         self.assertTrue(run["risks"][0].startswith("2 nextest cases"))
         self.assertLessEqual(max(len(risk) for risk in run["risks"]), 160)
 
+    def test_case_detail_and_groups_reach_the_run(self):
+        run = self._run()
+        verdict = self._verdict("failed", "test_failures", known=0, new=1)
+        case = {"case": "pkg::lib::one", "suite": "nextest:ci", "status": "FAIL",
+                "error": "assertion left right failed", "group": "g-nextest-pkg"}
+        group = {"id": "g-nextest-pkg", "class": "unknown_failure", "layer": "product",
+                 "confidence": "low", "hypothesis": "pkg reports 1 failing tests",
+                 "recommendation": "rerun pkg and check it against the baseline",
+                 "cases": ["pkg::lib::one"]}
+        verdict.update({"failed_cases": [case], "groups": [group], "source_failed": 2})
+        nextest_merge.apply_to_run(run, verdict, "nextest:ci", "r.json", "run.log", 5)
+        self.assertEqual(run["suites"][0]["failed_cases"], [case])
+        self.assertEqual(run["suites"][0]["counts"]["source_failed"], 2)
+        self.assertEqual(run["failure_groups"], [group])
+
+    def test_a_preexisting_group_is_not_duplicated(self):
+        run = self._run()
+        run["failure_groups"] = [{"id": "g-ltp-abc", "class": "environment"}]
+        verdict = self._verdict("failed", "test_failures", known=1)
+        verdict.update({
+            "groups": [{"id": "g-ltp-abc", "class": "environment"},
+                       {"id": "g-nextest-pkg", "class": "pre_existing_failure"}],
+        })
+        nextest_merge.apply_to_run(run, verdict, "nextest:ci", "r.json", "run.log", 5)
+        self.assertEqual([group["id"] for group in run["failure_groups"]],
+                         ["g-ltp-abc", "g-nextest-pkg"])
+
 
 class MergeTest(unittest.TestCase):
     def setUp(self):
@@ -194,6 +336,22 @@ class MergeTest(unittest.TestCase):
         rc = nextest_merge.merge(self.suite, self.run_json, 10, 0, "ci")
         self.assertEqual(rc, 0)
         self.assertTrue(os.path.isfile(os.path.join(self.suite, "result.json")))
+
+    def test_merge_publishes_case_detail_and_the_log_side_count(self):
+        self._write(os.path.join(self.suite, "test_summary.json"), FAILED_SUMMARY)
+        self._write(os.path.join(self.suite, "known_failures.json"), MIXED_CLASSIFICATION)
+        with open(os.path.join(self.suite, "junit.xml"), "w", encoding="utf-8") as handle:
+            handle.write(JUNIT)
+        self._write(self.run_json, {"status": "passed", "suites": [], "artifacts": []})
+
+        self.assertEqual(nextest_merge.merge(self.suite, self.run_json, 10, 100, "ci"), 1)
+        with open(self.run_json, encoding="utf-8") as handle:
+            run = json.load(handle)
+        entry = run["suites"][0]
+        self.assertEqual(len(entry["failed_cases"]), 2)
+        self.assertEqual(entry["counts"]["source_failed"], 2)
+        self.assertEqual(len(run["failure_groups"]), 2)
+        self.assertIn(os.path.join("suites", "nextest_ci", "junit.xml"), run["artifacts"])
 
 
 if __name__ == "__main__":
