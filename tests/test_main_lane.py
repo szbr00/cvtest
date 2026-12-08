@@ -340,7 +340,7 @@ class ManifestTest(unittest.TestCase):
         )
         joined = " ".join(cmd)
         self.assertIn("/cache/cargo:/root/.cargo/registry", joined)
-        self.assertIn("/cache/rustup:/root/.rustup/toolchains", joined)
+        self.assertIn("/cache/rustup:/root/.rustup", joined)
         self.assertNotIn("curvine-main-lane-cargo", joined)
 
     def test_disabled_nextest_skips_its_mounts(self):

@@ -238,7 +238,7 @@ jobs:
             -v "$PWD:/cvtest:ro" \
             -v "$PWD/runs:/runs" \
             -v "$PWD/.cache/cargo:/root/.cargo/registry" \
-            -v "$PWD/.cache/rustup:/root/.rustup/toolchains" \
+            -v "$PWD/.cache/rustup:/root/.rustup" \
             -e "IMAGE=${{ env.IMAGE }}" \
             -e "REPO_ROOT=/workspace" \
             -e "CVTEST_ROOT=/cvtest" \

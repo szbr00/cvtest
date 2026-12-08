@@ -362,8 +362,11 @@ def container_command(cfg, run_root, head, version, name, lanes_dir, suite):
         cmd.extend(["-v", "%s:/root/.cargo/registry" % cfg["cargo_registry_dir"]])
     elif cfg["cargo_cache"]:
         cmd.extend(["-v", "%s:/root/.cargo/registry" % cfg["cargo_cache"]])
+    # rustup renames downloads from .rustup/tmp into .rustup/toolchains, so the
+    # whole home must be one mount; a toolchains-only mount hits EXDEV when the
+    # cache lives on another filesystem.
     if cfg["rustup_toolchains_dir"]:
-        cmd.extend(["-v", "%s:/root/.rustup/toolchains" % cfg["rustup_toolchains_dir"]])
+        cmd.extend(["-v", "%s:/root/.rustup" % cfg["rustup_toolchains_dir"]])
     if cfg["run_tests"]:
         cmd.extend(["-v", "%s:/known-failures:ro" % cfg["known_failures"]])
     cmd.extend(
@@ -564,6 +567,9 @@ def check_host(cfg, dry_run):
 def run_suite(cfg, head, version, toolchain, suite, dry_run):
     """One host-named run for one suite. Returns the run exit code."""
     run_root = make_run_root(cfg["runs"], cfg["instance"])
+    # The container records build failures as root; owning the directory here
+    # keeps run.json annotatable by the unprivileged host process.
+    os.makedirs(os.path.join(run_root, "build-failure"), exist_ok=True)
     manifest_path = os.path.join(run_root, "work", "manifest.json")
     _atomic_write(manifest_path, build_manifest(cfg, head, version, toolchain))
     name = "curvine-main-lane-%s" % os.path.basename(run_root).replace("_", "")
