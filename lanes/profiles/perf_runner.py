@@ -101,6 +101,15 @@ def _run(cmd, log_path):
     return proc.returncode, proc.stdout or ""
 
 
+def _dist_binary(repo, name):
+    """Locate a built binary: build.sh stages them under dist/lib, not dist/bin."""
+    for sub in ("lib", "bin"):
+        path = repo / "build" / "dist" / sub / name
+        if path.is_file():
+            return path
+    return repo / "build" / "dist" / "lib" / name
+
+
 def _overall(metadata, fio, complete):
     if not complete:
         return "failed"
@@ -124,7 +133,7 @@ def main(argv=None):
     out_dir = Path(args.out).parent
     out_dir.mkdir(parents=True, exist_ok=True)
     repo = Path(args.repo)
-    cli = repo / "build" / "dist" / "bin" / "curvine-cli"
+    cli = _dist_binary(repo, "curvine-cli")
     fio_script = repo / "build" / "dist" / "tests" / "fio-bench.py"
 
     meta_cmd = [

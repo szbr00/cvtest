@@ -1,7 +1,9 @@
 import importlib.util
 import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
 
 import jsonschema
 
@@ -59,6 +61,26 @@ class RowShapeTest(unittest.TestCase):
         }]})
         self.assertEqual(rows[0]["item"], "Sequential write 64KB")
         self.assertEqual(rows[0]["speed_gib_s"], 1.71)
+
+
+class DistBinaryTest(unittest.TestCase):
+    """build.sh copies binaries into dist/lib; dist/bin only holds scripts."""
+
+    def test_binary_under_lib_is_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "build" / "dist" / "lib").mkdir(parents=True)
+            (repo / "build" / "dist" / "lib" / "curvine-cli").write_text("")
+            self.assertEqual(perf._dist_binary(repo, "curvine-cli"),
+                             repo / "build" / "dist" / "lib" / "curvine-cli")
+
+    def test_binary_under_bin_still_works(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "build" / "dist" / "bin").mkdir(parents=True)
+            (repo / "build" / "dist" / "bin" / "curvine-cli").write_text("")
+            self.assertEqual(perf._dist_binary(repo, "curvine-cli"),
+                             repo / "build" / "dist" / "bin" / "curvine-cli")
 
 
 class FragmentSchemaTest(unittest.TestCase):
