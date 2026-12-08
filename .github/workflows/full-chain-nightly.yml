@@ -116,7 +116,11 @@ jobs:
           set -euo pipefail
           branch="${{ inputs.ref || 'main' }}"
           git -C curvine checkout -B "$branch" "origin/$branch"
-          mkdir -p .cache/cargo .cache/rustup runs/profiles/fast
+          # The caches must live outside the checkout: actions/checkout deletes
+          # every untracked path, so .cache inside the workspace is wiped before
+          # each job and the pinned toolchain is downloaded again every time.
+          cache="${{ runner.workspace }}/cvtest-cache"
+          mkdir -p "$cache/cargo" "$cache/rustup" runs/profiles/fast
 
       - name: Free disk space
         run: |
@@ -140,8 +144,8 @@ jobs:
           REPO_DIR: ${{ github.workspace }}/curvine
           CVTEST_DIR: ${{ github.workspace }}
           RUNS_DIR: ${{ github.workspace }}/runs/fast
-          CARGO_REGISTRY_DIR: ${{ github.workspace }}/.cache/cargo
-          RUSTUP_TOOLCHAINS_DIR: ${{ github.workspace }}/.cache/rustup
+          CARGO_REGISTRY_DIR: ${{ runner.workspace }}/cvtest-cache/cargo
+          RUSTUP_TOOLCHAINS_DIR: ${{ runner.workspace }}/cvtest-cache/rustup
           INSTANCE_ID: gha-fullchain-fast
           IMAGE: ${{ env.IMAGE }}
           MAIN_BRANCH: ${{ inputs.ref || 'main' }}
@@ -222,7 +226,9 @@ jobs:
           ls -l /dev/fuse
 
       - name: Prepare caches
-        run: mkdir -p .cache/cargo .cache/rustup "runs/profiles/${{ matrix.profile }}"
+        run: |
+          cache="${{ runner.workspace }}/cvtest-cache"
+          mkdir -p "$cache/cargo" "$cache/rustup" "runs/profiles/${{ matrix.profile }}"
 
       - name: Run profile
         run: |
@@ -237,8 +243,8 @@ jobs:
             -v "$PWD/curvine:/workspace" \
             -v "$PWD:/cvtest:ro" \
             -v "$PWD/runs:/runs" \
-            -v "$PWD/.cache/cargo:/root/.cargo/registry" \
-            -v "$PWD/.cache/rustup:/root/.rustup" \
+            -v "${{ runner.workspace }}/cvtest-cache/cargo:/root/.cargo/registry" \
+            -v "${{ runner.workspace }}/cvtest-cache/rustup:/root/.rustup" \
             -e "IMAGE=${{ env.IMAGE }}" \
             -e "REPO_ROOT=/workspace" \
             -e "CVTEST_ROOT=/cvtest" \
@@ -266,16 +272,21 @@ jobs:
       - name: Restore workspace ownership
         if: always()
         run: |
+          cache="${{ runner.workspace }}/cvtest-cache"
+          if [ -d "$cache" ]; then
+            docker run --rm --entrypoint chown \
+              -v "$cache:/cache" "${{ env.IMAGE }}" \
+              -R "$(id -u):$(id -g)" /cache
+          fi
           paths=()
-          for rel in .cache runs curvine; do
+          for rel in runs curvine; do
             [ -e "$rel" ] && paths+=("/w/$rel")
           done
-          if [ ${#paths[@]} -eq 0 ]; then
-            exit 0
+          if [ ${#paths[@]} -gt 0 ]; then
+            docker run --rm --entrypoint chown \
+              -v "$PWD:/w" "${{ env.IMAGE }}" \
+              -R "$(id -u):$(id -g)" "${paths[@]}"
           fi
-          docker run --rm --entrypoint chown \
-            -v "$PWD:/w" "${{ env.IMAGE }}" \
-            -R "$(id -u):$(id -g)" "${paths[@]}"
 
       - name: Upload profile evidence
         if: always()
