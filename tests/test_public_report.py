@@ -336,6 +336,68 @@ class RenderTest(unittest.TestCase):
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 
+    def test_profiles_add_a_summary_table(self):
+        run_dir, run = make_run(self.tmp, status="known_failures", suites=[
+            suite("ltp", "posix-cv-smoke", "passed",
+                  {"total": 53, "passed": 53, "failed": 0, "skipped": 0}, result=LTP_OK),
+            suite("nextest", "ci-no-ufs", "failed",
+                  {"total": 4020, "passed": 4009, "failed": 11, "skipped": 0},
+                  result=NEXTEST_KNOWN_ONLY, classified=classified(11, 0)),
+        ])
+        profiles = [
+            {"name": "ltp:posix-cv-smoke", "preflight": "PASS", "result": "PASS",
+             "duration_ms": 5000, "class": "passed", "cleanup": "PASSED"},
+            {"name": "ltp:posix-io", "preflight": "PASS", "result": "PASS",
+             "duration_ms": 9000, "class": "known_failures", "cleanup": "PASSED"},
+        ]
+        text, meta = rpr.render(run, run_dir, profiles)
+        self.assertIn("### Profile summary", text)
+        self.assertIn("| ltp:posix-io | PASS | PASS | 9.0s | known_failures | PASSED |", text)
+        self.assertIn("Container lane **PASSED**; ran **2** profiles, **2** passed, "
+                      "**0** failed.", text)
+        self.assertIn("| Profiles |", text)
+        self.assertIn("All **2** profiles ran without new regressions", text)
+        # The per-run deploy table would claim one profile covered every run.
+        self.assertNotIn("### Deploy", text)
+        self.assertEqual("GO", meta["verdict"])
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+        self.assert_public(text)
+
+    def test_a_failed_profile_blocks_the_release_decision(self):
+        run_dir, run = make_run(self.tmp, status="known_failures", suites=[
+            suite("ltp", "posix-cv-smoke", "passed",
+                  {"total": 53, "passed": 53, "failed": 0, "skipped": 0}, result=LTP_OK),
+        ])
+        profiles = [
+            {"name": "ltp:posix-cv-smoke", "preflight": "PASS", "result": "PASS",
+             "duration_ms": 5000, "class": "passed", "cleanup": "PASSED"},
+            {"name": "ltp:posix-io", "preflight": "FAIL", "result": "FAIL",
+             "duration_ms": 9000, "class": "deploy_failed", "cleanup": "FAILED"},
+        ]
+        text, meta = rpr.render(run, run_dir, profiles)
+        self.assertEqual("NO-GO", meta["verdict"])
+        self.assertIn("> [!CAUTION]", text)
+        self.assertIn("**1** of **2** profiles did not pass", text)
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+        self.assert_public(text)
+
+    def test_repeated_case_names_are_listed_once(self):
+        repeated = {"failed": 4, "known": 4, "new": 0,
+                    "known_cases": ["pkg::a", "pkg::a", "pkg::b", "pkg::b"],
+                    "new_cases": [], "stale_entries": []}
+        run_dir, run = make_run(self.tmp, status="known_failures", suites=[
+            suite("nextest", "ci-no-ufs", "failed",
+                  {"total": 4020, "passed": 4016, "failed": 4, "skipped": 0},
+                  result=NEXTEST_KNOWN_ONLY, classified=repeated),
+        ])
+        text, meta = self.render(run_dir, run)
+        self.assertEqual(text.count("- pkg::a"), 1)
+        self.assertIn("- pkg::b", text)
+        self.assertIn("### Failed case reconciliation", text)
+        self.assertIn("| nextest:ci-no-ufs | 4 | 2 | 2 |", text)
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+        self.assert_public(text)
+
     def test_date_is_utc_start_date(self):
         run_dir, run = make_run(self.tmp, started="2026-12-07T18:30:00Z")
         _, meta = self.render(run_dir, run)

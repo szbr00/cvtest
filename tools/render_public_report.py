@@ -139,6 +139,16 @@ def _table(header, rows):
     return lines
 
 
+def _unique(values):
+    seen = set()
+    items = []
+    for value in values:
+        if value and value not in seen:
+            seen.add(value)
+            items.append(value)
+    return items
+
+
 def _safe_cases(values):
     cases = []
     for value in values or []:
@@ -167,9 +177,10 @@ def _suite_details(run, run_dir):
         stale_cases = []
         return_code = None
         rel = entry.get("json_path")
+        base_dir = entry["run_dir"] if isinstance(entry.get("run_dir"), str) and os.path.isabs(entry["run_dir"]) else run_dir
         if isinstance(rel, str) and not os.path.isabs(rel):
-            result_path = os.path.join(run_dir, rel)
-            if _inside(run_dir, result_path) and os.path.isfile(result_path):
+            result_path = os.path.join(base_dir, rel)
+            if _inside(base_dir, result_path) and os.path.isfile(result_path):
                 result = _read_json(result_path)
                 sibling = os.path.join(os.path.dirname(result_path), "known_failures.json")
                 if os.path.isfile(sibling):
@@ -265,7 +276,7 @@ def _case_section(title, cases, count=None, missing=None):
     return lines
 
 
-def render(run, run_dir):
+def render(run, run_dir, profiles=None):
     date = report_date(run.get("started_at"))
     if not date:
         raise ValueError("run.json has no parseable started_at")
@@ -283,7 +294,20 @@ def render(run, run_dir):
     suite_passed = sum(1 for item in details if item["status"] == "PASS")
     suite_skipped = sum(1 for item in details if item["status"] == "SKIPPED")
 
-    if go and known_total:
+    profile_total = len(profiles or [])
+    profiles_passed = sum(1 for item in profiles or [] if item.get("result") == "PASS")
+    profiles_failed = profile_total - profiles_passed
+    if profiles and profiles_failed and go:
+        # A profile that never reached passed or known_failures is a night-level
+        # regression even when its suites report no new case names.
+        verdict, go = "NO-GO", False
+
+    if profiles:
+        headline = ("Container lane **%s**; ran **%d** profiles, **%d** passed, "
+                    "**%d** failed."
+                    % ("PASSED" if go else "FAILED", profile_total, profiles_passed,
+                       profiles_failed))
+    elif go and known_total:
         headline = ("Container lane **PASSED** with **%d** known %s; no new regressions."
                     % (known_total, _plural(known_total, "failure")))
     elif go:
@@ -309,12 +333,17 @@ def render(run, run_dir):
     cleanup_ok = processes_left == 0 and mounts_left == 0
 
     quality_rows = [
-        _gate_row("Container lane",
+        _gate_row("Profiles" if profiles else "Container lane",
+                  "Every profile deployed and every suite passed or was classified as known"
+                  if profiles else
                   "Deploy completed and every suite passed or was classified as known",
+                  "%d/%d profiles passed, %d known %s"
+                  % (profiles_passed, profile_total, known_total, _plural(known_total, "failure"))
+                  if profiles else
                   "%d/%d suites passed, %d skipped, %d known %s"
                   % (suite_passed, suite_total, suite_skipped, known_total,
                      _plural(known_total, "failure")),
-                  suite_ok),
+                  profiles_failed == 0 if profiles else suite_ok),
         _gate_row("New regressions",
                   "No failures outside the known baseline",
                   "%d new %s" % (new_total, _plural(new_total, "failure")),
@@ -329,7 +358,16 @@ def render(run, run_dir):
                   cleanup_ok),
     ]
 
-    if go:
+    if profiles and go:
+        conclusion = ("All **%d** profiles ran without new regressions; **%d** known %s "
+                      "remain in the baseline."
+                      % (profile_total, known_total, _plural(known_total, "failure")))
+        if known_total == 0:
+            conclusion = "All **%d** profiles passed with no failures." % profile_total
+    elif profiles:
+        conclusion = ("**%d** of **%d** profiles did not pass. Resolve them before the "
+                      "next release decision." % (profiles_failed, profile_total))
+    elif go:
         conclusion = ("The container lane passed. No new regressions were found; "
                       "**%d** known %s remain in the baseline."
                       % (known_total, _plural(known_total, "failure")))
@@ -368,6 +406,16 @@ def render(run, run_dir):
     ]
     lines += _table(["Gate", "Criterion", "Actual", "Verdict"], quality_rows)
     lines += ["", "### Conclusion", "", conclusion, "", "## Test results", ""]
+
+    if profiles:
+        lines += ["### Profile summary", ""]
+        lines += _table(
+            ["Profile", "Preflight", "Result", "Duration", "Class", "Cleanup"],
+            [[item["name"], item["preflight"], item["result"],
+              _duration(item["duration_ms"]), item["class"], item["cleanup"]]
+             for item in profiles],
+        )
+        lines.append("")
 
     if details:
         lines += ["### Suite summary", ""]
@@ -417,7 +465,7 @@ def render(run, run_dir):
             DEPLOY_STATUS.get(stage.get("status"), "FAIL"),
             _duration(stage.get("duration_ms")),
         ])
-    if deploy:
+    if deploy and not profiles:
         lines += ["### Deploy", ""]
         lines += _table(["Phase", "Status", "Duration"], deploy)
         lines.append("")
@@ -425,16 +473,14 @@ def render(run, run_dir):
     failed_or_known = bool(new_total or known_total or attribution or not go)
     if failed_or_known:
         lines += ["## Failures and attribution", ""]
-        new_cases = []
-        known_cases = []
-        for item in details:
-            new_cases.extend(item["new_cases"] or item["failed_cases"])
-            known_cases.extend(item["known_cases"])
+        new_cases = _unique(
+            case for item in details for case in (item["new_cases"] or item["failed_cases"]))
+        known_cases = _unique(case for item in details for case in item["known_cases"])
         lines += _case_section(
-            "New failures", new_cases, new_total,
+            "New failures", new_cases, len(new_cases),
             "No new failures." if not new_total else None)
         if known_total or known_cases:
-            lines += _case_section("Known failures", known_cases, known_total)
+            lines += _case_section("Known failures", known_cases, len(known_cases))
         if attribution:
             phase = attribution.get("phase")
             reason = attribution.get("reason")
@@ -445,10 +491,24 @@ def render(run, run_dir):
         elif status == "failed":
             lines += ["### Attribution", "",
                       "Source-test failures are classified against the known baseline.", ""]
+        rows = []
+        for item in details:
+            named = len(set(item["failed_cases"]) | set(item["new_cases"] or [])
+                        | set(item["known_cases"] or []))
+            if not item["failed"] and not named:
+                continue
+            rows.append([
+                item["suite"],
+                item["failed"],
+                named if named else "-",
+                item["failed"] - named if named else 0,
+            ])
+        if rows:
+            lines += ["### Failed case reconciliation", ""]
+            lines += _table(["Suite", "Reported failures", "Case names", "Delta"], rows)
+            lines.append("")
 
-    stale = []
-    for item in details:
-        stale.extend(item["stale_cases"] or [])
+    stale = _unique(case for item in details for case in (item["stale_cases"] or []))
     lines += ["## Follow-up", "", "### Defects and fixes", ""]
     if not go and new_total:
         lines.append("Open a product defect for each new failure case, then rerun the lane.")
@@ -612,6 +672,8 @@ def _write(path, data):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", nargs="?", help="run directory, runs root, or run.json")
+    parser.add_argument("--aggregate", metavar="FILE",
+                        help="merged document from tools/aggregate_runs.py")
     parser.add_argument("--out", help="write the Markdown report here")
     parser.add_argument("--meta", help="write dispatch metadata JSON here")
     parser.add_argument("--validate", metavar="FILE", help="validate an existing report")
@@ -632,18 +694,30 @@ def main(argv=None):
         print("report ok (%d bytes)" % len(text.encode("utf-8")))
         return 0
 
-    if not args.path:
-        parser.error("path is required unless --validate is used")
-    run_json = find_run_json(args.path)
-    if not run_json:
-        print("no run.json under %s" % args.path, file=sys.stderr)
-        return 2
-    run = _read_json(run_json)
+    if args.aggregate:
+        run = _read_json(args.aggregate)
+        if not run:
+            print("cannot read %s" % args.aggregate, file=sys.stderr)
+            return 2
+        profiles = run.get("profiles") or None
+        root = args.path or os.path.dirname(os.path.abspath(args.aggregate))
+        run_json = None
+    else:
+        if not args.path:
+            parser.error("path is required unless --validate or --aggregate is used")
+        run_json = find_run_json(args.path)
+        if not run_json:
+            print("no run.json under %s" % args.path, file=sys.stderr)
+            return 2
+        run = _read_json(run_json)
+        profiles = None
+        root = os.path.dirname(run_json)
     if not run:
-        print("cannot read %s" % run_json, file=sys.stderr)
+        print("cannot read the run document" if run_json is None else "cannot read %s" % run_json,
+              file=sys.stderr)
         return 2
     try:
-        text, meta = render(run, os.path.dirname(run_json))
+        text, meta = render(run, root, profiles)
     except ValueError as exc:
         print("cannot render: %s" % exc, file=sys.stderr)
         return 2

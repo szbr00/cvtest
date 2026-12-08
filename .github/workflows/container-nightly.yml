@@ -1,6 +1,8 @@
-# Nightly container lane: one privileged container runs source tests
-# (cargo nextest), a scoped build, a build_dir FUSE deploy with one cvtest
-# suite, and teardown, then uploads the whole run directory.
+# Nightly container lane: one privileged container per cvtest suite runs a
+# scoped build, a build_dir FUSE deploy, the suite and teardown, after an
+# optional cargo nextest source pass. The whole night is bounded by
+# LANE_TIMEOUT, which main_lane.py divides per suite and clamps nextest to.
+# Every run directory is merged into one public report with a profile table.
 #
 # The schedule only runs in the delivery repo; forks keep workflow_dispatch.
 name: Container nightly lane
@@ -31,7 +33,7 @@ on:
         default: true
         type: boolean
       suite:
-        description: 'one cvtest suite id'
+        description: 'one or more cvtest suite ids, comma separated'
         required: false
         default: ltp:posix-cv-smoke
         type: string
@@ -144,7 +146,7 @@ jobs:
       NEXTEST_PROFILE: ci-no-ufs
       NEXTEST_FEATURES: curvine-server/fault-injection
       NEXTEST_TIMEOUT: '7200'
-      SUITE: ${{ inputs.suite || 'ltp:posix-cv-smoke' }}
+      SUITES: ${{ inputs.suite || 'ltp:posix-cv-smoke' }}
       LANE_TIMEOUT: '10800'
       CARGO_BUILD_JOBS: '4'
     steps:
@@ -256,7 +258,14 @@ jobs:
         id: public_report
         if: always()
         run: |
-          if python3 tools/render_public_report.py runs \
+          # A multi-suite night leaves one run dir per profile; the public report
+          # carries the aggregated profile table. Fall back to a single run when
+          # nothing merges (one profile, or an unparseable run set).
+          if python3 tools/aggregate_runs.py runs --out runs/aggregate.json &&
+             python3 tools/render_public_report.py --aggregate runs/aggregate.json \
+               --out runs/public-report.md --meta runs/public-report.json; then
+            echo "ready=1" >> "$GITHUB_OUTPUT"
+          elif python3 tools/render_public_report.py runs \
               --out runs/public-report.md \
               --meta runs/public-report.json; then
             echo "ready=1" >> "$GITHUB_OUTPUT"

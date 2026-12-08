@@ -8,7 +8,8 @@ host details never leave the Actions artifact.
 ## Pipeline
 
 ```
-run.json + suite result files
+run.json + suite result files        (one run directory per profile)
+  -> tools/aggregate_runs.py         (merge the night into one document)
   -> tools/render_public_report.py
      -> runs/public-report.md      (strict public Markdown)
      -> runs/public-report.json    (date, slug, filename, verdict, bytes)
@@ -19,6 +20,15 @@ run.json + suite result files
            -> content/_probe/YYYY-MM-DD-container-lane.md       (channel probe)
               -> existing pages.yml builds and deploys the site
 ```
+
+`render_public_report.py` accepts a single run directory (`runs ...`), which is
+how the lane ran before multi-suite support, or a merged document
+(`--aggregate runs/aggregate.json`). Aggregation adds a **Profile summary**
+table, replaces the Container lane gate with a Profiles gate, drops the
+per-run Deploy table, lists every failed case name once, and turns a profile
+that never reached `passed` or `known_failures` into a NO-GO even when its
+suites report no new case names. A single-profile night renders the same report
+with or without aggregation.
 
 The report is generated on every run, including failures. Publication is
 opt-in:
@@ -108,6 +118,15 @@ Render from a real or fixture run directory:
 
 ```bash
 python3 tools/render_public_report.py /path/to/runs \
+  --out /tmp/public-report.md \
+  --meta /tmp/public-report.json
+```
+
+Merge every profile of a multi-suite night and render one report:
+
+```bash
+python3 tools/aggregate_runs.py /path/to/runs --out /tmp/aggregate.json
+python3 tools/render_public_report.py --aggregate /tmp/aggregate.json \
   --out /tmp/public-report.md \
   --meta /tmp/public-report.json
 ```
