@@ -157,3 +157,33 @@ case 留空 `group`，链路侧计入"未分类"并把归因门禁判为 FAIL。
   commit）一律丢弃。
 - 结论：一条写不好的文本不会让报告失败，它只会变成 `-`。宁可留空，也不要指望链路侧
   帮你脱敏。
+
+## F. 落盘验收（2026-12-08，链路侧）
+
+写盘侧 `489c1fc` 的产出已用真实 run 目录灌过整条链路：schema 通过、容器报告六节齐全
+（Failure analysis / Failed case summary / reconciliation 的 Source failures 列 /
+Related issue / Risks / Failure attribution 门禁行 PASS）、发送端与接收端校验器都接收。
+下面四条是链路侧看不到、只有测试侧能修的，按影响排序。
+
+1. **LTP 的 `error` 恒为空**。`parse_ltp_cases` 把汇总行整条存成 error，而汇总行里有
+   `stime=1796695120`——E 节的 hex 规则把 7 位以上纯数字也当可疑 commit，整条被丢。
+   legacy 的 `Key error` 列取的是失败原因短句，在 runltp 日志里位于 `<<<test_output>>>`
+   块内的 `TFAIL :` / `TBROK :` 行，不在汇总行。建议按 tag 关联那段输出、只取 marker
+   之后的短句再白名单；否则这一列永远是 `-`。
+2. **写盘白名单漏了括号后的路径**。E 节示例 `(?:^|\s)/(?!/)` 只在斜杠前是空白时判定
+   绝对路径，`chown(/mnt/curvine/acl01XYZ) failed` 原样通过并被当作"按 E 节写好即可
+   发布"落盘；链路侧已兜住（整条丢弃），但结果是信息丢失而不是发布风险。把规则改成
+   与 `tools/render_public_report.py` 的 `FORBIDDEN` 一致：
+   `(?:^|[\s(\[])/(?!/)[A-Za-z0-9._-]+(?:/|\b)`。
+3. **nextest 只写了 `risks`，没有 `failed_cases` / `source_failed`**。Failed case
+   summary 与归因门禁目前只覆盖 LTP，legacy 里 nextest 用例的 Key error 与分组没有对应
+   行。用例名已经在 `known_failures.json` 里，链路侧已能读它出 New/Known 列表；差的是
+   把每个失败用例的短句和 group 落到 `suites[].failed_cases[]`。
+4. **容器 lane 的 run.json 没有 `performance` 生产者**。`perf_runner.py` 写的是
+   full-chain 的 `profile.json` fragment，容器链路的 `aggregate_runs.py` 只读 run.json，
+   所以容器报告的性能表目前只能靠手工注入验证。要么让容器 lane 也跑 perf profile 并把
+   fragment 的 `performance` 复制进 run.json，要么明确性能表只属于 full-chain 报告。
+   `suites_expected` 同理：不写就没有 Suites remaining，报告不会臆造。
+
+链路侧本轮配套修复（无需测试侧改动）：full-chain 渲染器跟上了字段改名
+（`avg_cost_ms`）并按基线阈值自行计算单行状态；绝对路径判定不再依赖根目录清单。
