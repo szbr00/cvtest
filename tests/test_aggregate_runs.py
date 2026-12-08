@@ -121,6 +121,32 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(merged["failure_attribution"]["reason"], "test_failures")
         self.assertEqual(merged["build"]["commit"], "a" * 40)
 
+    def test_failure_groups_merge_by_id_and_union_cases(self):
+        first = run_doc()
+        first["failure_groups"] = [{
+            "id": "g-eio", "class": "pre_existing_failure", "confidence": "medium",
+            "hypothesis": "first hypothesis", "cases": ["ftest01"],
+        }]
+        second = run_doc(suite="ltp:fs-jfs")
+        second["failure_groups"] = [{
+            "id": "g-eio", "layer": "product", "hypothesis": "second hypothesis",
+            "cases": ["ftest01", "ftest02"],
+        }]
+        merged = agg.merge([("/runs/a", first), ("/runs/b", second)])
+        self.assertEqual(len(merged["failure_groups"]), 1)
+        group = merged["failure_groups"][0]
+        self.assertEqual(group["hypothesis"], "first hypothesis")
+        self.assertEqual(group["layer"], "product")
+        self.assertEqual(group["cases"], ["ftest01", "ftest02"])
+
+    def test_risks_are_unioned_and_capped(self):
+        first = run_doc()
+        first["risks"] = ["risk one"]
+        second = run_doc(started="2026-12-08T02:00:00Z")
+        second["risks"] = ["risk one", "risk two"]
+        merged = agg.merge([("/runs/a", first), ("/runs/b", second)])
+        self.assertEqual(merged["risks"], ["risk one", "risk two"])
+
     def test_performance_rows_are_collected_into_one_block(self):
         first = run_doc(suite="ltp:posix-cv-smoke")
         first["performance"] = {

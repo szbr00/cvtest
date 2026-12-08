@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "cvtest run result (schema_version 3)",
-  "description": "One manifest-level aggregation per deploy+suite+build run. v2 adds build provenance and status=build_failed; v3 adds status=known_failures, local build images, the lane block, per-suite failure classification, the real_failed and report_errors counts, and the optional performance block. Readers must continue to accept v1 and v2.",
+  "description": "One manifest-level aggregation per deploy+suite+build run. v2 adds build provenance and status=build_failed; v3 adds status=known_failures, local build images, the lane block, per-suite failure classification, the real_failed and report_errors counts, the optional performance block, and the optional root-cause evidence (failure_groups, suites[].failed_cases, counts.source_failed, risks). Readers must continue to accept v1 and v2.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "run_id", "started_at", "finished_at", "status", "host", "deploy", "suites", "failure_attribution", "cleanup", "artifacts"],
@@ -101,6 +101,28 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Cases where the LTP log and result.json disagree. Optional; 0 means no consistency problem was found."
+              },
+              "source_failed": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Failures counted from the raw log or report stream, before the harness summary. Optional; the reconciliation table only shows a Source failures column when it is present."
+              }
+            }
+          },
+          "failed_cases": {
+            "type": "array",
+            "maxItems": 200,
+            "description": "Optional per-case failure detail for the public failed-case summary. error and group are free text and get sanitized again by the report chain; a value the chain cannot publish is dropped, never escaped.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["case"],
+              "properties": {
+                "case": { "$ref": "#/$defs/caseName" },
+                "suite": { "type": "string", "maxLength": 64 },
+                "status": { "type": "string", "pattern": "^[A-Z][A-Za-z_]{1,15}$" },
+                "error": { "type": "string", "maxLength": 200 },
+                "group": { "$ref": "#/$defs/groupId" }
               }
             }
           },
@@ -124,6 +146,36 @@
       "type": "array",
       "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,31}:[a-z0-9][a-z0-9._-]{0,63}$" },
       "description": "Optional: the suite ids the lane was asked to run. Lets the report show how many suites are still outstanding when a run is cut short."
+    },
+    "failure_groups": {
+      "type": "array",
+      "maxItems": 40,
+      "description": "Optional root-cause grouping (v3 extension). Mirrors the full-chain fragment shape so the public report can render Failure analysis, the Failed case summary Root group column and per-group Next actions. hypothesis and recommendation are free text sanitized again by the report chain; a value the chain cannot publish is dropped, never escaped.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": { "$ref": "#/$defs/groupId" },
+          "class": { "enum": ["pre_existing_failure", "harness_failure", "unknown_failure", "product_failure"] },
+          "layer": { "enum": ["build", "product", "config", "environment", "harness"] },
+          "confidence": { "enum": ["low", "medium", "high"] },
+          "hypothesis": { "type": "string", "maxLength": 400 },
+          "recommendation": { "type": "string", "maxLength": 400 },
+          "issue": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,32}$",
+            "description": "Plain-text issue reference such as 1701. A URL is rejected here so the report chain never has to strip one."
+          },
+          "cases": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/caseName" } }
+        }
+      }
+    },
+    "risks": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "Optional concrete risk sentences for the Follow-up section. Free text sanitized again by the report chain.",
+      "items": { "type": "string", "maxLength": 160 }
     },
     "failure_attribution": {
       "oneOf": [
@@ -298,6 +350,16 @@
       "minLength": 1,
       "pattern": "^(?!/)",
       "not": { "pattern": "(^|/)\\.\\.(/|$)" }
+    },
+    "caseName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$",
+      "description": "Same shape as the renderer's case-name whitelist, so a value that passes here is publishable without further escaping."
+    },
+    "groupId": {
+      "type": "string",
+      "pattern": "^g-[a-z0-9][a-z0-9._-]{0,60}$",
+      "description": "Root-cause group id; the g- prefix keeps a group distinguishable from a case name in the public table."
     }
   }
 }

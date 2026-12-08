@@ -122,6 +122,41 @@ def _merge_performance(runs):
     return merged
 
 
+def _merge_failure_groups(runs):
+    """One entry per group id; cases and the first non-empty field win."""
+    merged = []
+    index = {}
+    for _, run in runs:
+        for entry in run.get("failure_groups") or []:
+            if not isinstance(entry, dict):
+                continue
+            gid = entry.get("id")
+            if not isinstance(gid, str) or not gid:
+                continue
+            target = index.get(gid)
+            if target is None:
+                target = {"id": gid, "cases": []}
+                index[gid] = target
+                merged.append(target)
+            for key in ("class", "layer", "confidence", "hypothesis",
+                        "recommendation", "issue"):
+                if target.get(key) is None and entry.get(key) is not None:
+                    target[key] = entry[key]
+            for case in entry.get("cases") or []:
+                if isinstance(case, str) and case not in target["cases"]:
+                    target["cases"].append(case)
+    return merged
+
+
+def _merge_risks(runs):
+    risks = []
+    for _, run in runs:
+        for risk in run.get("risks") or []:
+            if isinstance(risk, str) and risk and risk not in risks:
+                risks.append(risk)
+    return risks[:8]
+
+
 def merge(runs):
     """runs is a list of (run_dir, run_dict) ordered oldest first."""
     if not runs:
@@ -172,6 +207,12 @@ def merge(runs):
     performance = _merge_performance(runs)
     if performance is not None:
         merged["performance"] = performance
+    groups = _merge_failure_groups(runs)
+    if groups:
+        merged["failure_groups"] = groups
+    risks = _merge_risks(runs)
+    if risks:
+        merged["risks"] = risks
     expected = []
     for _, run in runs:
         for suite in run.get("suites_expected") or []:

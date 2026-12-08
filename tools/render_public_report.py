@@ -35,6 +35,22 @@ SAFE_WORD_RE = re.compile(r"^[a-z][a-z_]{0,63}$")
 DEPLOY_PHASES = ("preflight", "build", "artifact", "deploy", "readiness", "suite", "tests", "teardown")
 DEPLOY_STATUS = {"passed": "PASS", "failed": "FAIL", "skipped": "SKIPPED"}
 SUITE_STATUS = {"passed": "PASS", "failed": "FAIL", "skipped": "SKIPPED"}
+SAFE_GROUP_RE = re.compile(r"^g-[a-z0-9][a-z0-9._-]{0,60}$")
+SAFE_ISSUE_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
+# Public text whitelist for the evidence columns. Values are truncated first,
+# then validated against this charset and the FORBIDDEN patterns; anything that
+# still fails is dropped, never escaped.
+SAFE_TEXT_RE = re.compile(r"^[A-Za-z0-9 .,:()_/-]+$")
+# A sentence never needs a 7+ character hex blob: that shape is how a commit or a
+# partial digest reaches the public report. Requiring at least one letter keeps a
+# plain sample count such as 1000000 publishable.
+HEX_BLOB_RE = re.compile(r"\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
+ERROR_MAX = 80
+TEXT_MAX = 80
+RISK_MAX = 160
+GROUP_CLASSES = ("pre_existing_failure", "harness_failure", "unknown_failure", "product_failure")
+GROUP_LAYERS = ("build", "product", "config", "environment", "harness")
+GROUP_CONFIDENCE = ("low", "medium", "high")
 
 # Performance thresholds match lanes/profiles/perf_runner.py so both ends of the
 # chain mark the same row yellow or red.
@@ -340,6 +356,85 @@ def _safe_cases(values):
     return cases
 
 
+def _safe_text(value, limit):
+    """A publishable free-text fragment, or None when it cannot be published."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split()).strip()
+    if len(text) > limit:
+        text = text[:limit].rstrip(" ,.;:-")
+    if not text or not SAFE_TEXT_RE.match(text):
+        return None
+    if HEX_BLOB_RE.search(text):
+        return None
+    for pattern, _ in FORBIDDEN:
+        if pattern.search(text):
+            return None
+    return text
+
+
+def _case_records(entry):
+    """Sanitized per-case detail for the failed-case summary."""
+    records = []
+    seen = set()
+    for case in entry.get("failed_cases") or []:
+        if not isinstance(case, dict):
+            continue
+        name = case.get("case")
+        if not isinstance(name, str) or not SAFE_CASE_RE.match(name):
+            continue
+        group = case.get("group")
+        group = group if isinstance(group, str) and SAFE_GROUP_RE.match(group) else None
+        status = case.get("status")
+        if not isinstance(status, str) or not re.match(r"^[A-Z][A-Za-z_]{1,15}$", status):
+            status = "FAILED"
+        suite = _safe_text(case.get("suite"), 64)
+        key = (name, group, suite)
+        if key in seen:
+            continue
+        seen.add(key)
+        records.append({
+            "case": name,
+            "suite": suite,
+            "status": status,
+            "error": _safe_text(case.get("error"), ERROR_MAX),
+            "group": group,
+        })
+    return records
+
+
+def _failure_groups(run):
+    groups = []
+    seen = set()
+    for entry in run.get("failure_groups") or []:
+        if not isinstance(entry, dict):
+            continue
+        gid = entry.get("id")
+        if not isinstance(gid, str) or not SAFE_GROUP_RE.match(gid) or gid in seen:
+            continue
+        seen.add(gid)
+        issue = entry.get("issue")
+        groups.append({
+            "id": gid,
+            "class": entry.get("class") if entry.get("class") in GROUP_CLASSES else None,
+            "layer": entry.get("layer") if entry.get("layer") in GROUP_LAYERS else None,
+            "confidence": entry.get("confidence") if entry.get("confidence") in GROUP_CONFIDENCE else None,
+            "hypothesis": _safe_text(entry.get("hypothesis"), TEXT_MAX),
+            "recommendation": _safe_text(entry.get("recommendation"), TEXT_MAX),
+            "issue": issue if isinstance(issue, str) and SAFE_ISSUE_RE.match(issue) else None,
+        })
+    return groups
+
+
+def _risks(run):
+    risks = []
+    for value in run.get("risks") or []:
+        text = _safe_text(value, RISK_MAX)
+        if text and text not in risks:
+            risks.append(text)
+    return risks[:8]
+
+
 def _suite_details(run, run_dir):
     details = []
     for entry in run.get("suites") or []:
@@ -391,6 +486,7 @@ def _suite_details(run, run_dir):
             "failed": _int(counts.get("failed")),
             "real_failed": _opt_int(counts, "real_failed"),
             "report_errors": _opt_int(counts, "report_errors"),
+            "source_failed": _opt_int(counts, "source_failed"),
             "skipped": _int(counts.get("skipped")),
             "duration_ms": entry.get("duration_ms"),
             "known": known,
@@ -399,6 +495,7 @@ def _suite_details(run, run_dir):
             "known_cases": known_cases,
             "new_cases": new_cases,
             "stale_cases": stale_cases,
+            "case_records": _case_records(entry),
             "return_code": return_code,
         })
     return details
@@ -479,6 +576,24 @@ def render(run, run_dir, profiles=None, baseline=None):
     perf = perf if isinstance(perf, dict) else None
     perf_blocking = bool(perf) and perf.get("gate_mode") == "blocking"
     perf_failed, perf_degraded = _perf_verdicts(perf, baseline) if perf else (0, 0)
+    groups = _failure_groups(run)
+    group_ids = {group["id"] for group in groups}
+    records = []
+    seen_records = set()
+    for item in details:
+        for record in item["case_records"]:
+            row = dict(record)
+            # A case record without its own package falls back to the suite it
+            # came from; a group id that no failure_groups entry declares is not
+            # an attribution, so it is dropped and the case reads as unclassified.
+            row["suite"] = row["suite"] or item["suite"]
+            if row["group"] not in group_ids:
+                row["group"] = None
+            key = (row["case"], row["group"], row["suite"])
+            if key in seen_records:
+                continue
+            seen_records.add(key)
+            records.append(row)
 
     suite_total = len(details)
     suite_passed = sum(1 for item in details if item["status"] == "PASS")
@@ -556,6 +671,17 @@ def render(run, run_dir, profiles=None, baseline=None):
                   "%d processes / %d mounts" % (processes_left, mounts_left),
                   cleanup_ok),
     ]
+    if groups or records:
+        attributed = sum(1 for record in records if record["group"])
+        actual = "%d/%d failed case records attributed; %d root-cause %s" % (
+            attributed, len(records), len(groups), _plural(len(groups), "group"))
+        if not records:
+            actual = "%d root-cause %s; no case records" % (
+                len(groups), _plural(len(groups), "group"))
+        quality_rows.append(_gate_row(
+            "Failure attribution",
+            "Every failed case is assigned to a root-cause group",
+            actual, attributed == len(records)))
     if perf:
         measured = _perf_row_count(perf)
         quality_rows.append(_gate_row(
@@ -727,9 +853,27 @@ def render(run, run_dir, profiles=None, baseline=None):
         lines += _table(["Phase", "Status", "Duration"], deploy)
         lines.append("")
 
-    failed_or_known = bool(new_total or known_total or attribution or not go)
+    failed_or_known = bool(new_total or known_total or attribution or groups or records
+                           or not go)
     if failed_or_known:
         lines += ["## Failures and attribution", ""]
+        if groups:
+            lines += ["### Failure analysis", ""]
+            for group in groups:
+                lines += ["#### " + group["id"], ""]
+                if group["class"]:
+                    lines.append("- Class: **%s**" % group["class"])
+                if group["layer"]:
+                    lines.append("- Failure layer: **%s**" % group["layer"])
+                if group["confidence"]:
+                    lines.append("- Root-cause confidence: **%s**" % group["confidence"])
+                if group["hypothesis"]:
+                    lines.append("- Root cause: %s" % group["hypothesis"])
+                if group["recommendation"]:
+                    lines.append("- Recommendation: %s" % group["recommendation"])
+                if group["issue"]:
+                    lines.append("- Issue: **%s**" % group["issue"])
+                lines.append("")
         new_cases = _unique(
             case for item in details for case in (item["new_cases"] or item["failed_cases"]))
         known_cases = _unique(case for item in details for case in item["known_cases"])
@@ -748,24 +892,59 @@ def render(run, run_dir, profiles=None, baseline=None):
         elif status == "failed":
             lines += ["### Attribution", "",
                       "Source-test failures are classified against the known baseline.", ""]
+        if records:
+            lines += ["### Failed case summary", ""]
+            lines += _table(
+                ["Case", "Suite", "Status", "Key error", "Root group"],
+                [[record["case"], record["suite"] or "-", record["status"],
+                  record["error"] or "-", record["group"] or "-"]
+                 for record in records],
+            )
+            lines.append("")
         rows = []
+        source_available = any(item["source_failed"] is not None for item in details)
         for item in details:
             named = len(set(item["failed_cases"]) | set(item["new_cases"] or [])
                         | set(item["known_cases"] or []))
-            if not item["failed"] and not named:
+            if not item["failed"] and not named and item["source_failed"] is None:
                 continue
-            rows.append([
-                item["suite"],
-                item["failed"],
-                named if named else "-",
-                item["failed"] - named if named else 0,
-            ])
+            source = item["source_failed"]
+            if source_available:
+                rows.append([
+                    item["suite"],
+                    item["failed"],
+                    "-" if source is None else source,
+                    "-" if source is None else item["failed"] - source,
+                ])
+            else:
+                rows.append([
+                    item["suite"],
+                    item["failed"],
+                    named if named else "-",
+                    item["failed"] - named if named else 0,
+                ])
         if rows:
             lines += ["### Failed case reconciliation", ""]
-            lines += _table(["Suite", "Reported failures", "Case names", "Delta"], rows)
+            lines += _table(
+                ["Suite", "Reported failures", "Source failures", "Delta"]
+                if source_available else
+                ["Suite", "Reported failures", "Case names", "Delta"],
+                rows)
             lines.append("")
+        if groups:
+            lines += ["### Common root-cause groups", ""]
+            for group in groups:
+                lines += ["#### " + group["id"], ""]
+                lines.append("- Model class: **%s**; confidence: **%s**"
+                             % (group["class"] or "unknown_failure",
+                                group["confidence"] or "low"))
+                if group["recommendation"]:
+                    lines.append("- Recommendation: %s" % group["recommendation"])
+                lines.append("")
 
     stale = _unique(case for item in details for case in (item["stale_cases"] or []))
+    risks = _risks(run)
+    issues = _unique(group["issue"] for group in groups if group["issue"])
     lines += ["## Follow-up", "", "### Defects and fixes", ""]
     if not go and new_total:
         lines.append("Open a product defect for each new failure case, then rerun the lane.")
@@ -775,8 +954,13 @@ def render(run, run_dir, profiles=None, baseline=None):
         lines.append("Known failures stay in the baseline until they pass consistently.")
     else:
         lines.append("No defects were found in this run.")
+    if issues:
+        lines.append("")
+        lines += ["- Related issue: **%s**" % issue for issue in issues]
     lines += ["", "### Risks", ""]
-    if stale:
+    if risks:
+        lines += ["- " + risk for risk in risks]
+    elif stale:
         lines.append("**%d** baseline %s no longer failed; remove them in a reviewed change."
                      % (len(stale), _plural(len(stale), "entry", "entries")))
     elif known_total:
@@ -789,6 +973,11 @@ def render(run, run_dir, profiles=None, baseline=None):
         lines.append("The nightly lane reruns automatically. Keep the baseline under review.")
     else:
         lines.append("Fix the failures and rerun the lane; do not publish a GO decision.")
+    recommendations = _unique(group["recommendation"] for group in groups
+                               if group["recommendation"])
+    if recommendations:
+        lines.append("")
+        lines += ["- " + item for item in recommendations]
     lines += ["", "## Publication note", "",
               "This public report contains only sanitized test outcomes. Private execution evidence remains internal.",
               ""]

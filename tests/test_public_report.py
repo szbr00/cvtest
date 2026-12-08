@@ -32,8 +32,9 @@ def write_json(path, data):
         json.dump(data, handle)
 
 
-def suite(tool, name, status, counts, result=None, classified=None, duration_ms=1000):
-    return {
+def suite(tool, name, status, counts, result=None, classified=None, duration_ms=1000,
+          failed_cases=None):
+    entry = {
         "tool": tool,
         "name": name,
         "status": status,
@@ -42,6 +43,9 @@ def suite(tool, name, status, counts, result=None, classified=None, duration_ms=
         "classified": classified,
         "duration_ms": duration_ms,
     }
+    if failed_cases is not None:
+        entry["failed_cases"] = failed_cases
+    return entry
 
 
 def make_run(tmp, status="passed", suites=None, deploy=None, attribution=None,
@@ -65,6 +69,7 @@ def make_run(tmp, status="passed", suites=None, deploy=None, attribution=None,
             "counts": item["counts"],
             "success_rate": item.get("success_rate", 0.0),
             "duration_ms": item.get("duration_ms", 1000),
+            "failed_cases": item.get("failed_cases", []),
         })
     run = {
         "schema_version": 2,
@@ -450,6 +455,81 @@ class RenderTest(unittest.TestCase):
         os.utime(os.path.join(newer, "run.json"), (2000, 2000))
         self.assertEqual(os.path.join(newer, "run.json"),
                          rpr.find_run_json(self.tmp))
+
+
+GROUP_EIO = {
+    "id": "g-ltp-eio",
+    "class": "pre_existing_failure",
+    "layer": "product",
+    "confidence": "medium",
+    "hypothesis": "Replay returns EIO on the journal path",
+    "recommendation": "Rerun after the replay fix lands",
+    "issue": "1701",
+    "cases": ["fetch01", "fetch02"],
+}
+
+
+class AttributionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _render(self, failed_cases, groups=(GROUP_EIO,), risks=None):
+        run_dir, run = make_run(self.tmp, status="failed", suites=[suite(
+            "ltp", "posix-cv-smoke", "failed",
+            {"total": 53, "passed": 51, "failed": 2, "skipped": 0, "source_failed": 3},
+            result=LTP_FAIL, failed_cases=failed_cases)])
+        run["failure_groups"] = list(groups)
+        if risks is not None:
+            run["risks"] = risks
+        return rpr.render(run, run_dir)
+
+    def test_failure_analysis_reaches_the_report(self):
+        text, meta = self._render([
+            {"case": "fetch01", "status": "FAILED", "error": "EIO on replay",
+             "group": "g-ltp-eio"},
+            {"case": "fetch02", "status": "FAILED", "error": "/data/secret/path leaked",
+             "group": "g-ltp-eio"},
+        ], risks=["Replay path still returns EIO"])
+        self.assertEqual("NO-GO", meta["verdict"])
+        self.assertIn("### Failure analysis", text)
+        self.assertIn("#### g-ltp-eio", text)
+        self.assertIn("- Root cause: Replay returns EIO on the journal path", text)
+        self.assertIn("- Issue: **1701**", text)
+        self.assertIn("### Failed case summary", text)
+        self.assertIn("| fetch01 | ltp:posix-cv-smoke | FAILED | EIO on replay | g-ltp-eio |", text)
+        self.assertIn("| fetch02 | ltp:posix-cv-smoke | FAILED | - | g-ltp-eio |", text)
+        self.assertIn("| Suite | Reported failures | Source failures | Delta |", text)
+        self.assertIn("| ltp:posix-cv-smoke | 2 | 3 | -1 |", text)
+        self.assertIn("### Common root-cause groups", text)
+        self.assertIn("- Model class: **pre_existing_failure**; confidence: **medium**", text)
+        self.assertIn("- Related issue: **1701**", text)
+        self.assertIn("- Replay path still returns EIO", text)
+        self.assertIn("| Failure attribution | Every failed case is assigned to a root-cause group "
+                      "| 2/2 failed case records attributed; 1 root-cause group | PASS |", text)
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+        self.assertNotIn("/data/", text)
+
+    def test_ungrouped_case_fails_the_attribution_gate(self):
+        text, _ = self._render([
+            {"case": "fetch01", "status": "FAILED", "group": "g-ltp-eio"},
+            {"case": "fetch02", "status": "FAILED"},
+        ])
+        self.assertIn("1/2 failed case records attributed; 1 root-cause group | FAIL |", text)
+        self.assertIn("| fetch02 | ltp:posix-cv-smoke | FAILED | - | - |", text)
+
+    def test_unpublishable_text_is_dropped_not_escaped(self):
+        group = dict(GROUP_EIO, hypothesis="See http://example.com issue",
+                     recommendation="Path /var/log/replay is involved")
+        text, _ = self._render([
+            {"case": "fetch01", "status": "FAILED", "error": "grep <b>hit</b>",
+             "group": "g-ltp-eio"},
+        ], groups=(group,), risks=["See https://example.com before rerunning"])
+        self.assertNotIn("- Root cause:", text)
+        self.assertNotIn("- Recommendation:", text)
+        self.assertIn("| fetch01 | ltp:posix-cv-smoke | FAILED | - | g-ltp-eio |", text)
+        self.assertIn("No known risks were recorded.", text)
+        self.assertEqual([], rpr.validate_document(text))
 
 
 class PerformanceTest(unittest.TestCase):
