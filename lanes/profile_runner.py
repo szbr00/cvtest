@@ -57,6 +57,13 @@ def main(argv=None):
         print("profile runner: missing script %s" % script, file=sys.stderr)
         return 2
 
+    # The container runs as root over a checkout owned by the host user; git
+    # 2.35+ rejects that as dubious ownership before the manifest can read HEAD.
+    subprocess.run(
+        ["git", "config", "--global", "--add", "safe.directory", str(repo)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+    )
+
     env = dict(os.environ)
     env.update({
         "PROFILE": args.profile,
