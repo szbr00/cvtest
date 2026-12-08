@@ -165,7 +165,8 @@ legacy 的 `Key error` 列和 root-cause 分组描述要保留，因此单独定
 写盘侧 `489c1fc` 的产出已用真实 run 目录灌过整条链路：schema 通过、容器报告六节齐全
 （Failure analysis / Failed case summary / reconciliation 的 Source failures 列 /
 Related issue / Risks / Failure attribution 门禁行 PASS）、发送端与接收端校验器都接收。
-下面四条是链路侧看不到、只有写盘侧能修的，按影响排序；前三条链路侧已代为落盘。
+下面四条是链路侧看不到、只有写盘侧能修的，按影响排序；四条均已落盘——前三条由链路侧
+代做（见 G），第四条由测试侧落盘（见 H）。
 
 1. **LTP 的 `error` 恒为空**（已修，见 G.1）。`parse_ltp_cases` 把汇总行整条存成 error，而汇总行里有
    `stime=1796695120`——E 节的 hex 规则把 7 位以上纯数字也当可疑 commit，整条被丢。
@@ -223,8 +224,17 @@ Related issue / Risks / Failure attribution 门禁行 PASS）、发送端与接�
 （`assertion left right failed`、`Error: NotLeaderMaster`），发送端 `validate_document`
 与接收端 `validate_report.py` 都接收；runltp 侧用同格式日志验证
 `fetch01 → fetch01 1 TFAIL : fetch01.c:151: fetch() failed, errno 5 (Input/output error)`。
-`bash tests/run.sh` 全绿。F.4（容器 lane 的 `performance` 生产者与 `suites_expected`）
-当时仍未落盘，修复见下一节。
+`bash tests/run.sh` 全绿。
+
+F.4 复核（2026-12-08，链路侧）：`7158b2a` 确实把两块都落盘了。拿 `perf_runner.py` 自己
+的行构造器生成 fragment，灌进真实 run 目录的副本，`lanes/perf_merge.py` 写出的
+`performance` 带齐 status/context/metadata/fio/evidence 且 `gate_mode` 恒为
+`report_only`，`artifacts` 登记了 `perf/` 下的证据；`main_lane.annotate_expected_suites()`
+写的 `suites_expected` 只留 `ltp:` 项。合并后 `schemas/run.schema.json` 通过，聚合渲染出
+两张性能表、基线差值与逐行判定，发送端与接收端校验器都接收。复核时修掉渲染端一处口径
+错误：`Suites remaining` 原先按"计划数减去 LTP 行数"计算，同一套件在两个 profile 下各跑
+一次就会把剩余量算成 0，现在只统计没有任何产出的计划项。仍未验证的是容器内 perf 的端口
+冲突与实际耗时，要等 nightly 首次运行。
 
 ## H. F.4 的修复落盘（2026-12-08，测试侧）
 
