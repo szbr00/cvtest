@@ -259,6 +259,24 @@ jobs:
               --out-dir '/runs/profiles/${{ matrix.profile }}' \
               ${{ matrix.report_only && '--report-only' || '' }}"
 
+      # The container runs as root, so the caches it fills and the checkout it
+      # builds in come back root-owned. The next actions/checkout cannot clean
+      # those paths, fails with EACCES and breaks every later job on this
+      # persistent runner, so hand them back before the job ends.
+      - name: Restore workspace ownership
+        if: always()
+        run: |
+          paths=()
+          for rel in .cache runs curvine; do
+            [ -e "$rel" ] && paths+=("/w/$rel")
+          done
+          if [ ${#paths[@]} -eq 0 ]; then
+            exit 0
+          fi
+          docker run --rm --entrypoint chown \
+            -v "$PWD:/w" "${{ env.IMAGE }}" \
+            -R "$(id -u):$(id -g)" "${paths[@]}"
+
       - name: Upload profile evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
