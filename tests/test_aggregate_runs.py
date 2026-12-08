@@ -77,6 +77,12 @@ class ProfileRowTest(unittest.TestCase):
         self.assertEqual(agg.profile_row(run, "/runs/20261208_012057-p1-main")["name"],
                          "20261208_012057-p1-main")
 
+    def test_a_build_failure_record_is_still_named_after_its_run(self):
+        run = run_doc(status="build_failed")
+        run["suites"] = []
+        row = agg.profile_row(run, "/runs/20261208_012057-p1-main/build-failure")
+        self.assertEqual(row["name"], "20261208_012057-p1-main")
+
 
 class MergeTest(unittest.TestCase):
     def test_worst_status_and_time_span_win(self):
@@ -230,6 +236,24 @@ class DiscoverTest(unittest.TestCase):
         with open(out, "r", encoding="utf-8") as handle:
             merged = json.load(handle)
         self.assertEqual(len(merged["profiles"]), 1)
+
+    def test_nested_run_keeps_its_evidence_reachable(self):
+        # The container writes run.json under runs/<id>/<id>/, so the profile
+        # directory walked here is not the base of the suite paths.
+        inner = os.path.join(self.tmp, "20261208_010000-p1-main", "20261208_010000-p1-main")
+        suite_dir = os.path.join(inner, "suites", "ltp_posix-cv-smoke")
+        os.makedirs(suite_dir)
+        with open(os.path.join(inner, "run.json"), "w", encoding="utf-8") as handle:
+            json.dump(run_doc(), handle)
+        with open(os.path.join(suite_dir, "result.json"), "w", encoding="utf-8") as handle:
+            json.dump({"status": "passed", "return_code": 3}, handle)
+        out = os.path.join(self.tmp, "aggregate.json")
+        self.assertEqual(agg.main([self.tmp, "--out", out]), 0)
+        with open(out, "r", encoding="utf-8") as handle:
+            merged = json.load(handle)
+        self.assertEqual(merged["suites"][0]["run_dir"], inner)
+        details = agg.report._suite_details(merged, inner)
+        self.assertEqual(details[0]["return_code"], 3)
 
     def test_cli_reports_nothing_to_merge(self):
         empty = os.path.join(self.tmp, "empty")

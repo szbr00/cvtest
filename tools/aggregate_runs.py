@@ -46,6 +46,15 @@ def _stage(run, name):
     return None
 
 
+def _dir_label(run_dir):
+    """The run's own name: a build-failure record sits one level deeper."""
+    normalized = os.path.normpath(run_dir)
+    base = os.path.basename(normalized)
+    if base == "build-failure":
+        return os.path.basename(os.path.dirname(normalized)) or base
+    return base
+
+
 def profile_name(run, run_dir):
     suites = [item for item in run.get("suites") or [] if isinstance(item, dict)]
     for entry in suites:
@@ -56,7 +65,7 @@ def profile_name(run, run_dir):
         suite = entry.get("suite")
         if isinstance(suite, str) and suite:
             return suite
-    return os.path.basename(os.path.normpath(run_dir))
+    return _dir_label(run_dir)
 
 
 def profile_row(run, run_dir):
@@ -232,7 +241,9 @@ def main(argv=None):
     located = []
     for run_dir, run_json in discover(args.runs_dir):
         try:
-            located.append((run_dir, _load(run_json)))
+            # Suite paths are relative to the directory holding run.json, which
+            # is not always the walked profile directory.
+            located.append((os.path.dirname(os.path.abspath(run_json)), _load(run_json)))
         except (OSError, ValueError) as exc:
             print("skipping %s: %s" % (run_json, exc), file=sys.stderr)
     if not located:
