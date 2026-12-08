@@ -36,7 +36,7 @@ fail_usage() {
 [[ -n "$ARTIFACT" ]] || fail_usage "SMOKE_ARTIFACT is required"
 [[ -r "$ARTIFACT" ]] || fail_usage "cannot read SMOKE_ARTIFACT: $ARTIFACT"
 command -v "$PYTHON" >/dev/null 2>&1 || fail_usage "python3 not found"
-[[ -x "$REPO/lanes/lane-b.sh" ]] || fail_usage "missing $REPO/lanes/lane-b.sh"
+[[ -x "$REPO/legacy/lane-b.sh" ]] || fail_usage "missing $REPO/legacy/lane-b.sh"
 
 if [[ -z "${SMOKE_VERSION:-}" ]]; then
   member="$(tar -tzf "$ARTIFACT" | awk '/^([^/]+\/)?build-version$/ {print; exit}')"
@@ -200,7 +200,7 @@ CVTEST_BIN="$TMP/stub-cvtest" \
 RUNS_DIR="$RUNS" \
 CVDEPLOY_STATE_ROOT="$STATE" \
 STUB_INVOCATION_LOG="$INVOCATIONS" \
-  "$REPO/lanes/lane-b.sh" 2>&1 | tee "$TMP/lane-b.out"
+  "$REPO/legacy/lane-b.sh" 2>&1 | tee "$TMP/lane-b.out"
 RC=${PIPESTATUS[0]}
 set -e
 
