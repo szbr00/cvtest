@@ -25,11 +25,15 @@ import sys
 import urllib.error
 import urllib.request
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LANES_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(LANES_DIR)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
+if LANES_DIR not in sys.path:
+    sys.path.insert(0, LANES_DIR)
 
 from cvdeploy import evidence  # noqa: E402
+from lane_common import find_run_json  # noqa: E402
 
 MAX_RECORDS = 200
 MAX_GROUP_CASES = 200
@@ -579,6 +583,21 @@ def attribute_run(run_json, env=None, caller=None):
     return stats
 
 
+def discover_runs(runs_dir):
+    """One run.json per profile directory under runs_dir, nested or not."""
+    try:
+        names = sorted(os.listdir(runs_dir))
+    except OSError as exc:
+        print("attribution: %s" % exc, file=sys.stderr)
+        return None
+    paths = []
+    for name in names:
+        found = find_run_json(os.path.join(runs_dir, name))
+        if found and found not in paths:
+            paths.append(found)
+    return paths
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs_dir", nargs="?")
@@ -586,13 +605,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     paths = list(args.run_json)
     if args.runs_dir:
-        try:
-            names = sorted(os.listdir(args.runs_dir))
-        except OSError as exc:
-            print("attribution: %s" % exc, file=sys.stderr)
+        found = discover_runs(args.runs_dir)
+        if found is None:
             return 1
-        paths += [os.path.join(args.runs_dir, name, "run.json") for name in names
-                  if os.path.isfile(os.path.join(args.runs_dir, name, "run.json"))]
+        paths += found
     if not paths:
         print("attribution: no run.json found", file=sys.stderr)
         return 1

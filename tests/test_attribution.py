@@ -88,6 +88,30 @@ def make_run(tmp, failed_cases=None, groups=None, classification=None,
     return os.path.join(run_dir, "run.json"), run_dir, run
 
 
+class DiscoverRunsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_nested_run_directories_are_found(self):
+        # The container writes runs/<id>/<id>/run.json; a scan of
+        # runs/<id>/run.json alone left every real night with no attribution.
+        profile = os.path.join(self.tmp, "20261208_012057-p1-main")
+        _, run_dir, _ = make_run(profile)
+        inner = os.path.join(profile, "20261208_012057-p1-main")
+        os.rename(run_dir, inner)
+        self.assertEqual(
+            attribution.discover_runs(self.tmp),
+            [os.path.join(inner, "run.json")])
+
+    def test_run_directory_one_level_down_is_found(self):
+        path, _, _ = make_run(self.tmp)
+        self.assertEqual(attribution.discover_runs(self.tmp), [path])
+
+    def test_missing_root_is_reported_as_none(self):
+        self.assertIsNone(attribution.discover_runs(os.path.join(self.tmp, "absent")))
+
+
 def reply(groups):
     return json.dumps({"groups": groups})
 
