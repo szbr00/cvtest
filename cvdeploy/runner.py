@@ -161,6 +161,23 @@ def _suite_stats(json_path):
     return counts, rate
 
 
+def _suite_timeout(deadline):
+    """Seconds left until the suite deadline; 60 is the smallest real attempt."""
+    if not deadline:
+        return 0
+    return max(int(deadline - time.time()), 60)
+
+
+def _suite_timed_out(json_path):
+    """True when cvtest stopped runltp at its deadline instead of finishing."""
+    try:
+        with open(json_path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("timed_out") is True
+
+
 def _ltp_group_id(suite):
     name = suite.split(":", 1)[1] if ":" in suite else suite
     return ("g-ltp-" + evidence.slug(name))[:62].rstrip("-._")
@@ -274,13 +291,15 @@ def _rotate_service_logs(logs_dir, archived, log):
 
 
 def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=False,
-        log=None, run_id=None):
+        log=None, run_id=None, suite_deadline=0):
     """Deploy, execute one suite, tear down, and write run.json.
 
     Raises manifest.ManifestError for an invalid manifest; every later problem is
     folded into run.json so the evidence survives. `run_id` lets the caller own
     the run directory name (the container lane does) so the host directory and
-    the run.json identity match.
+    the run.json identity match. `suite_deadline` (epoch seconds) caps runltp
+    itself so a hanging suite still writes result.json before the caller's
+    outer kill.
     """
     data, ports = manifest_mod.load(manifest_path)
     base = runs_dir or os.path.join(
@@ -320,6 +339,9 @@ def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=F
         log_path = os.path.join(suite_dir, "run.log")
 
         argv = [cvtest_bin, "run", "--suite", suite, "--json", json_path, "--log", log_path]
+        suite_timeout = _suite_timeout(suite_deadline)
+        if suite_timeout:
+            argv += ["--timeout", str(suite_timeout)]
         if data["fuse"]["enabled"]:
             argv += ["--mount", data["instance"]["mount_path"]]
 
@@ -333,7 +355,13 @@ def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=F
                 suite_reason = ("suite_aborted", "cvtest exited 2 (usage/env)")
             elif proc.returncode != 0:
                 suite_status = "failed"
-                suite_reason = ("suite_failed", "cvtest exited %d" % proc.returncode)
+                if _suite_timed_out(json_path):
+                    suite_reason = (
+                        "suite_failed",
+                        "cvtest timed out after %ds" % suite_timeout,
+                    )
+                else:
+                    suite_reason = ("suite_failed", "cvtest exited %d" % proc.returncode)
         except OSError as exc:
             suite_status = "skipped"
             suite_reason = ("suite_aborted", "cannot run %s: %s" % (cvtest_bin, exc))

@@ -241,6 +241,15 @@ campaign is a night-level measurement, and its report-only block is copied into
 that first run document. A suite that hangs is killed by its own container
 timeout and the rest of the plan still runs.
 
+The outer container timeout alone would kill a hanging suite before it could
+write any evidence. The host therefore passes the suite's own budget as
+`SUITE_BUDGET` (extras excluded), and the container hands `cvdeploy --suite-deadline`
+the epoch that leaves a 120 s reserve inside it. cvdeploy converts that to
+`cvtest --timeout`, which stops runltp's whole process group at the deadline,
+writes `result.json` with `status: "timed_out"` and the cases seen so far, and
+exits 1. The run is then attributed as `suite_failed` with a
+`cvtest timed out after Ns` message instead of vanishing without a `run.json`.
+
 `tools/aggregate_runs.py` turns those run directories into one run-shaped
 document with a `profiles` table, which is what
 `tools/render_public_report.py --aggregate` publishes as a single report.

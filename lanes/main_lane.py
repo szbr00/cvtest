@@ -459,6 +459,10 @@ def container_command(cfg, run_root, head, version, name, lanes_dir, suite):
             "LANE_NAME=main-lane",
             "-e",
             "SUITE=%s" % suite,
+            # The runltp deadline is derived inside the container from this
+            # suite-only budget (nextest and perf are not part of it).
+            "-e",
+            "SUITE_BUDGET=%d" % int(cfg.get("suite_budget", cfg["lane_timeout"])),
             "-e",
             "EXPECTED_COMMIT=%s" % head,
             "-e",
@@ -740,6 +744,12 @@ def main(argv=None):
             # lands in that same first run.
             suite_cfg["run_tests"] = cfg["run_tests"] and index == 0
             suite_cfg["run_perf"] = cfg["run_perf"] and index == 0
+            # The suite's own budget excludes nextest/perf, which the container
+            # spends after cvdeploy; the inner runltp deadline must leave room
+            # to write run.json before the outer container kill.
+            suite_cfg["suite_budget"] = suite_budget(
+                suite_cfg, started, suite, extras=False
+            )
             suite_cfg["lane_timeout"] = suite_budget(
                 suite_cfg, started, suite, extras=index == 0
             )

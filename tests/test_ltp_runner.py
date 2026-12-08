@@ -1,9 +1,14 @@
 import importlib.util
+import json
 import os
+import shutil
 import tempfile
+import time
 import unittest
+from importlib.machinery import SourceFileLoader
 from types import SimpleNamespace
 from pathlib import Path
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -15,7 +20,17 @@ def load(name, path):
     return module
 
 
+def load_script(name, path):
+    """Load an extensionless entrypoint (the cvtest script) as a module."""
+    loader = SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
 ltp = load("ltp_runner", os.path.join(ROOT, "lanes", "profiles", "ltp_runner.py"))
+cvtest = load_script("cvtest_entry", os.path.join(ROOT, "cvtest"))
 
 
 class ParseTest(unittest.TestCase):
@@ -93,6 +108,62 @@ class MissingSuiteTest(unittest.TestCase):
         self.assertEqual(suite["status"], "failed")
         self.assertEqual(failures[0]["error"], "missing suite definition")
         self.assertEqual(failures[0]["group"], "g-ltp-missing-suite-definition")
+
+
+class CvtestTimeoutTest(unittest.TestCase):
+    """cvtest must end a hanging runltp itself so result.json still lands."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.ltp = Path(self.tmp) / "ltp"
+        (self.ltp / "runtest").mkdir(parents=True)
+        self.mount = Path(self.tmp) / "mnt"
+        self.mount.mkdir()
+        self.json = Path(self.tmp) / "result.json"
+        self.log = Path(self.tmp) / "run.log"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _runltp(self, body):
+        script = self.ltp / "runltp"
+        script.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+        script.chmod(0o755)
+
+    def _run(self, timeout):
+        args = SimpleNamespace(
+            suite="ltp:fake", mount=str(self.mount), ltp=str(self.ltp),
+            json=str(self.json), log=str(self.log), timeout=timeout,
+        )
+        # Pretend to be root so cmd_run does not wrap the fake runltp in sudo.
+        with mock.patch.object(os, "geteuid", return_value=0):
+            return cvtest.cmd_run(args)
+
+    def test_completed_run_keeps_the_flat_contract(self):
+        self._runltp(
+            'echo "startup=\'now\'" > "$6"\n'
+            'echo "tag=fake01 stime=1 stat=0 core=no" >> "$6"\n'
+            "exit 0"
+        )
+        self.assertEqual(self._run(0), 0)
+        payload = json.loads(self.json.read_text(encoding="utf-8"))
+        self.assertEqual(payload["status"], "completed")
+        self.assertNotIn("timed_out", payload)
+        self.assertEqual(payload["passed_count"], 1)
+
+    def test_deadline_writes_timed_out_result_and_fails_the_suite(self):
+        self._runltp("sleep 30")
+        started = time.monotonic()
+        self.assertEqual(self._run(1), 1)
+        self.assertLess(time.monotonic() - started, 15)
+        payload = json.loads(self.json.read_text(encoding="utf-8"))
+        self.assertEqual(payload["status"], "timed_out")
+        self.assertTrue(payload["timed_out"])
+        self.assertEqual(payload["return_code"], 124)
+
+    def test_negative_deadline_is_a_usage_error(self):
+        self._runltp("exit 0")
+        self.assertEqual(self._run(-5), 2)
 
 
 if __name__ == "__main__":

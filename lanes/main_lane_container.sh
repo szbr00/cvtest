@@ -12,6 +12,7 @@ work="$RUNS_DIR/work"
 build_version="/workspace/build/dist/build-version"
 mkdir -p "$work"
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+started_epoch=$(date +%s)
 
 record_failure() {
   local reason=$1
@@ -100,6 +101,14 @@ with open(path, "w", encoding="utf-8") as handle:
     handle.write("\n")
 PY
 
+# The outer docker timeout covers build, cvdeploy and teardown. Hand runltp a
+# deadline inside the suite budget minus a 120 s reserve, so a hanging suite is
+# stopped and its result.json lands before the container is killed.
+suite_deadline=0
+if [[ "${SUITE_BUDGET:-0}" -gt 0 ]]; then
+  suite_deadline=$(( started_epoch + SUITE_BUDGET - 120 ))
+fi
+
 set +e
 if [[ "${KEEP_CLUSTER:-0}" == "1" ]]; then
   PYTHONPATH=/cvtest python3 -m cvdeploy run \
@@ -108,6 +117,7 @@ if [[ "${KEEP_CLUSTER:-0}" == "1" ]]; then
     --cvtest-bin /cvtest/cvtest \
     --runs-dir "$RUNS_DIR" \
     --run-id "$RUN_ID" \
+    --suite-deadline "$suite_deadline" \
     --keep-cluster
 else
   PYTHONPATH=/cvtest python3 -m cvdeploy run \
@@ -115,7 +125,8 @@ else
     --suite "$SUITE" \
     --cvtest-bin /cvtest/cvtest \
     --runs-dir "$RUNS_DIR" \
-    --run-id "$RUN_ID"
+    --run-id "$RUN_ID" \
+    --suite-deadline "$suite_deadline"
 fi
 rc=$?
 set -e

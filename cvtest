@@ -7,7 +7,7 @@ mounted Curvine filesystem and emits machine-readable JSON results.
 Usage:
     ./cvtest run --suite ltp:fs_perms_simple --mount /curvine-fuse
     ./cvtest run --suite ltp:fs-cv-smoke     --mount /curvine-fuse \\
-        --ltp /opt/ltp --json out.json
+        --ltp /opt/ltp --json out.json --timeout 1500
 
 Suite naming: <tool>:<suite-file>
     ltp:<name>   -> runltp -f <name>; the command file is looked up in
@@ -17,16 +17,20 @@ Suite naming: <tool>:<suite-file>
 Output JSON contract (compatible with the curvine regression Portal's
 test_summary.json 'ltp_test' block so ltp_test.py parsing carries over):
     {
-      "tool": "ltp", "suite": "...", "status": "completed|completed_with_failures",
+      "tool": "ltp", "suite": "...",
+      "status": "completed|completed_with_failures|timed_out",
       "return_code": n, "log_file": "...",
       "passed_count": n, "failed_count": n, "skipped_count": n, "total_count": n,
       "success_rate": f, "test_cases": [{"name": "...", "status": "PASSED|SKIPPED|FAILED"}]
     }
+    --timeout stops runltp's process group at the deadline; that run reports
+    status "timed_out" plus "timed_out": true and keeps the cases seen so far.
 """
 import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -35,6 +39,36 @@ from pathlib import Path
 from cvdeploy.evidence import parse_ltp_cases
 
 REPO_ROOT = Path(__file__).resolve().parent
+
+
+def _stop_group(proc, grace=15):
+    """Stop runltp and every process it spawned; sudo stays in the same group."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=grace)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+
+def run_ltp(cmd, cwd, env, timeout):
+    """Run runltp to completion or to its deadline; 124 marks a kill."""
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, start_new_session=True)
+    if not timeout:
+        return proc.wait(), False
+    try:
+        return proc.wait(timeout=timeout), False
+    except subprocess.TimeoutExpired:
+        _stop_group(proc)
+        return 124, True
 
 
 def cmd_run(args):
@@ -48,6 +82,8 @@ def cmd_run(args):
     if not os.path.isfile(os.path.join(args.ltp, "runltp")):
         return fail(f"runltp not found at {args.ltp} "
                     f"(run tools/ltp/install-ltp.sh {args.ltp})")
+    if args.timeout < 0:
+        return fail("--timeout must be >= 0 (0 disables the deadline)")
 
     # Curated suites ship in this repo; install them into the LTP tree.
     curated = REPO_ROOT / "suites" / "ltp" / "runtest" / suite
@@ -67,14 +103,16 @@ def cmd_run(args):
     # data-heavy tests (fsync01, mkfs variants) don't TBROK on load spikes.
     env = dict(os.environ)
     env.setdefault("LTP_TIMEOUT_MUL", "4")
-    proc = subprocess.run(cmd, cwd=args.ltp, env=env)
+    return_code, expired = run_ltp(cmd, args.ltp, env, args.timeout)
 
-    result = parse_ltp_log(suite, proc.returncode, log_file)
+    result = parse_ltp_log(suite, return_code, log_file)
     payload = {
         "tool": "ltp",
         "suite": suite,
-        "status": "completed" if result["failed"] == 0 else "completed_with_failures",
-        "return_code": proc.returncode,
+        "status": "timed_out"
+        if expired
+        else ("completed" if result["failed"] == 0 else "completed_with_failures"),
+        "return_code": return_code,
         "log_file": str(log_file),
         "passed_count": result["passed"],
         "failed_count": result["failed"],
@@ -83,13 +121,17 @@ def cmd_run(args):
         "success_rate": result["rate"],
         "test_cases": result["cases"],
     }
+    if expired:
+        payload["timed_out"] = True
     if args.json:
         Path(args.json).write_text(json.dumps(payload, indent=2) + "\n")
         print(f"[cvtest] JSON written to {args.json}")
     print(f"[cvtest] {suite}: {result['passed']} passed, {result['failed']} failed, "
-          f"{result['skipped']} skipped ({result['rate']:.2f}%) rc={proc.returncode}")
+          f"{result['skipped']} skipped ({result['rate']:.2f}%) rc={return_code}")
     # runltp exits non-zero when TCONF cases are present; a skip-only suite
     # still passed, so only real failures decide the exit code.
+    if expired:
+        return 1
     return 0 if result["failed"] == 0 else 1
 
 
@@ -155,6 +197,8 @@ def main():
     run.add_argument("--ltp", default="/opt/ltp", help="LTP install prefix (default /opt/ltp)")
     run.add_argument("--json", help="write results JSON here")
     run.add_argument("--log", help="runltp flat log path (default: tmpfile)")
+    run.add_argument("--timeout", type=int, default=0,
+                     help="wall-clock budget in seconds; 0 disables the deadline")
     run.set_defaults(func=cmd_run)
 
     args = ap.parse_args()

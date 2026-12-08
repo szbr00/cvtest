@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -361,11 +363,14 @@ class RunnerFlowTest(unittest.TestCase):
             "verified_at": "2026-12-04T00:00:00Z",
         }
 
-    def _stub(self, code):
+    def _stub(self, code, result=None):
         path = os.path.join(self.tmp, "stub-cvtest")
         script = (
             "#!/bin/sh\n"
             'printf "invocation:%%s\\n" "$*" >> "$STUB_ARGV"\n'
+            "json=\nprev=\n"
+            'for arg in "$@"; do [ "$prev" = "--json" ] && json=$arg; prev=$arg; done\n'
+            'if [ -n "$json" ] && [ -n "${STUB_RESULT:-}" ]; then cp "$STUB_RESULT" "$json"; fi\n'
             "exit %d\n" % code
         )
         with open(path, "w", encoding="utf-8") as handle:
@@ -373,7 +378,8 @@ class RunnerFlowTest(unittest.TestCase):
         os.chmod(path, 0o755)
         return path
 
-    def _run(self, code, up_error=None, down_error=None, keep_cluster=False, cleanup=None, run_id=None):
+    def _run(self, code, up_error=None, down_error=None, keep_cluster=False, cleanup=None,
+             run_id=None, suite_deadline=0, result=None):
         data = self._manifest()
         ports = {
             "master_rpc": 18995,
@@ -382,13 +388,19 @@ class RunnerFlowTest(unittest.TestCase):
             "master_web": 19001,
             "worker_web": 19002,
         }
-        stub = self._stub(code)
+        stub = self._stub(code, result)
         service_logs = data["dirs"]["logs"]
         os.makedirs(service_logs, exist_ok=True)
         with open(os.path.join(service_logs, "master.out"), "w", encoding="utf-8") as handle:
             handle.write("service log\n")
         from contextlib import ExitStack
 
+        env = {"STUB_ARGV": self.argv_log}
+        if result is not None:
+            result_path = os.path.join(self.tmp, "stub-result.json")
+            with open(result_path, "w", encoding="utf-8") as handle:
+                json.dump(result, handle)
+            env["STUB_RESULT"] = result_path
         with ExitStack() as stack:
             stack.enter_context(
                 mock.patch.object(runner.manifest_mod, "load", return_value=(data, ports))
@@ -409,7 +421,7 @@ class RunnerFlowTest(unittest.TestCase):
                         runner.lifecycle, "down", return_value=cleanup or self._cleanup()
                     )
                 )
-            stack.enter_context(mock.patch.dict(os.environ, {"STUB_ARGV": self.argv_log}))
+            stack.enter_context(mock.patch.dict(os.environ, env))
             result = runner.run(
                 "manifest.json",
                 "ltp:posix-cv-smoke",
@@ -417,6 +429,7 @@ class RunnerFlowTest(unittest.TestCase):
                 runs_dir=self.runs,
                 keep_cluster=keep_cluster,
                 run_id=run_id,
+                suite_deadline=suite_deadline,
             )
         return result, data
 
@@ -462,6 +475,44 @@ class RunnerFlowTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["failure_attribution"]["reason"], "suite_failed")
+
+    def _suite_invocation(self):
+        with open(self.argv_log, "r", encoding="utf-8") as handle:
+            lines = [line for line in handle.read().splitlines()
+                     if line.startswith("invocation:run ")]
+        self.assertEqual(len(lines), 1)
+        return lines[0]
+
+    def test_suite_deadline_is_forwarded_as_timeout(self):
+        deadline = int(time.time()) + 600
+        self._run(1, suite_deadline=deadline)
+        match = re.search(r"--timeout (\d+)", self._suite_invocation())
+        self.assertIsNotNone(match)
+        self.assertGreaterEqual(int(match.group(1)), 590)
+        self.assertLessEqual(int(match.group(1)), 600)
+
+    def test_expired_deadline_still_attempts_one_minute(self):
+        self._run(1, suite_deadline=int(time.time()) - 5000)
+        self.assertIn("--timeout 60", self._suite_invocation())
+
+    def test_no_deadline_forwards_no_timeout(self):
+        self._run(1)
+        self.assertNotIn("--timeout", self._suite_invocation())
+
+    def test_timed_out_suite_is_attributed_as_a_timeout(self):
+        payload = {"tool": "ltp", "suite": "ltp:posix-cv-smoke", "status": "timed_out",
+                   "timed_out": True, "return_code": 124, "passed_count": 3,
+                   "failed_count": 1, "skipped_count": 0, "total_count": 4,
+                   "success_rate": 75.0, "test_cases": []}
+        (code, result, _), _ = self._run(
+            1, suite_deadline=int(time.time()) + 300, result=payload
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["failure_attribution"]["phase"], "suite")
+        self.assertEqual(result["failure_attribution"]["reason"], "suite_failed")
+        self.assertRegex(result["failure_attribution"]["message"], r"timed out after \d+s")
+        self.assertEqual(result["suites"][0]["counts"]["total"], 4)
 
     def test_host_run_id_names_the_run_directory(self):
         (code, result, run_dir), _ = self._run(0, run_id="20261207_000000-p1-main")

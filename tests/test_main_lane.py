@@ -340,6 +340,7 @@ class ManifestTest(unittest.TestCase):
             repo="/src",
             cvtest="/checkout",
             lane_timeout=60,
+            suite_budget=900,
         )
         cmd = main_lane.container_command(
             cfg,
@@ -355,6 +356,7 @@ class ManifestTest(unittest.TestCase):
         self.assertIn("/checkout:/cvtest:ro", joined)
         self.assertIn("/runs/20261207_000000-p1-main:/runs", joined)
         self.assertIn("SUITE=ltp:posix-cv-smoke", joined)
+        self.assertIn("SUITE_BUDGET=900", joined)
         self.assertIn("EXPECTED_COMMIT=" + "a" * 40, joined)
         self.assertIn("EXPECTED_VERSION=main-deadbee", joined)
         self.assertIn("--device /dev/fuse", joined)
