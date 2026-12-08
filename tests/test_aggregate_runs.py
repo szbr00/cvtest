@@ -121,6 +121,53 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(merged["failure_attribution"]["reason"], "test_failures")
         self.assertEqual(merged["build"]["commit"], "a" * 40)
 
+    def test_performance_rows_are_collected_into_one_block(self):
+        first = run_doc(suite="ltp:posix-cv-smoke")
+        first["performance"] = {
+            "status": "passed",
+            "gate_mode": "report_only",
+            "context": {"threads": 16},
+            "metadata": [{"item": "Create file", "value": 1000.0}],
+            "fio": [],
+        }
+        second = run_doc(suite="ltp:fs-jfs")
+        second["performance"] = {
+            "status": "degraded",
+            "gate_mode": "blocking",
+            "metadata": [],
+            "fio": [{"item": "Sequential write 64KB", "speed_gib_s": 0.9}],
+        }
+        merged = agg.merge([("/runs/a", first), ("/runs/b", second)])
+        perf = merged["performance"]
+        self.assertEqual(perf["status"], "degraded")
+        self.assertEqual(perf["gate_mode"], "blocking")
+        self.assertEqual(perf["context"], {"threads": 16})
+        self.assertEqual([row["item"] for row in perf["metadata"]], ["Create file"])
+        self.assertEqual([row["item"] for row in perf["fio"]], ["Sequential write 64KB"])
+
+    def test_a_skipped_benchmark_does_not_hide_a_measured_one(self):
+        first = run_doc(suite="ltp:posix-cv-smoke")
+        first["performance"] = {"status": "not_run", "metadata": [], "fio": []}
+        second = run_doc(suite="ltp:fs-jfs")
+        second["performance"] = {"status": "passed", "metadata": [
+            {"item": "Create file", "value": 1000.0}], "fio": []}
+        merged = agg.merge([("/runs/a", first), ("/runs/b", second)])
+        self.assertEqual(merged["performance"]["status"], "passed")
+        self.assertEqual(len(merged["performance"]["metadata"]), 1)
+
+    def test_no_performance_block_stays_absent(self):
+        merged = agg.merge([("/runs/a", run_doc())])
+        self.assertNotIn("performance", merged)
+
+    def test_expected_suites_are_unioned(self):
+        first = run_doc()
+        first["suites_expected"] = ["ltp:posix-cv-smoke", "ltp:fsx"]
+        second = run_doc(suite="ltp:fsx")
+        second["suites_expected"] = ["ltp:fsx", "ltp:io"]
+        merged = agg.merge([("/runs/a", first), ("/runs/b", second)])
+        self.assertEqual(merged["suites_expected"],
+                         ["ltp:posix-cv-smoke", "ltp:fsx", "ltp:io"])
+
     def test_empty_input_is_an_error(self):
         with self.assertRaises(ValueError):
             agg.merge([])

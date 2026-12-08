@@ -28,6 +28,11 @@ def fixture(name):
         return json.load(handle)
 
 
+def run_schema():
+    with open(os.path.join(ROOT, "schemas", "run.schema.json"), encoding="utf-8") as handle:
+        return json.load(handle)
+
+
 class FixtureSchemaTest(unittest.TestCase):
     @unittest.skipUnless(jsonschema, "jsonschema is not installed")
     def test_legacy_v2_run_is_still_valid(self):
@@ -41,6 +46,54 @@ class FixtureSchemaTest(unittest.TestCase):
             schema = json.load(handle)
         jsonschema.validate(fixture("run-v3-known-failures.json"), schema)
 
+    @unittest.skipUnless(jsonschema, "jsonschema is not installed")
+    def test_performance_evidence_is_accepted(self):
+        schema = run_schema()
+        data = fixture("run-v3-known-failures.json")
+        data["suites_expected"] = ["ltp:posix-cv-smoke", "ltp:fsx"]
+        data["suites"][0]["counts"].update({"real_failed": 0, "report_errors": 0})
+        data["performance"] = {
+            "status": "degraded",
+            "gate_mode": "report_only",
+            "context": {"threads": 16, "small_file_count": 200000,
+                        "duration_seconds": 60, "mount": "curvine", "fs_type": "fuse"},
+            "metadata": [{"item": "Create file", "value": 9706.21,
+                          "value_unit": "ops/s", "avg_cost_ms": 4.12, "p50_ms": 8.19,
+                          "p95_ms": 8.19, "p99_ms": 8.19, "max_ms": 26.1,
+                          "samples": 200000, "errors": 0}],
+            "fio": [{"item": "Sequential write 64KB", "speed_gib_s": 1.71,
+                     "iops": 28093.88, "p99_ms": 11.21, "samples": 262144,
+                     "errors": None}],
+            "evidence": {"metadata_json": "perf/metadata.json",
+                         "fio_json": "perf/fio.json"},
+        }
+        jsonschema.validate(data, schema)
+
+    @unittest.skipUnless(jsonschema, "jsonschema is not installed")
+    def test_performance_rows_reject_baselines_and_strings(self):
+        schema = run_schema()
+        data = fixture("run-v3-known-failures.json")
+        good = {
+            "status": "passed",
+            "metadata": [{"item": "Create file", "value": 9706.21}],
+            "fio": [],
+        }
+        for change in (
+            lambda perf: perf.pop("metadata"),
+            lambda perf: perf["metadata"][0].update(baseline=1000.0),
+            lambda perf: perf["metadata"][0].update(status="pass"),
+            lambda perf: perf["metadata"][0].update(value="9706.21 ops/s"),
+            lambda perf: perf["metadata"][0].update(item="create file"),
+            lambda perf: perf.update(gate_mode="warn"),
+            lambda perf: perf["metadata"][0].update(samples=-1),
+        ):
+            perf = json.loads(json.dumps(good))
+            change(perf)
+            bad = json.loads(json.dumps(data))
+            bad["performance"] = perf
+            with self.assertRaises(jsonschema.ValidationError):
+                jsonschema.validate(bad, schema)
+
 
 class FixtureVerdictTest(unittest.TestCase):
     def test_legacy_failed_run_is_red(self):
@@ -50,6 +103,16 @@ class FixtureVerdictTest(unittest.TestCase):
 
     def test_v3_known_failures_is_green(self):
         data = fixture("run-v3-known-failures.json")
+        self.assertEqual(lane_common.result_exit_code(data), 0)
+
+    def test_a_degraded_benchmark_never_changes_the_exit_code(self):
+        # The lane exit code follows the functional verdict only; performance rows
+        # gate the release decision in the report, not the container result.
+        data = fixture("run-v3-known-failures.json")
+        data["performance"] = {
+            "status": "degraded", "gate_mode": "report_only",
+            "metadata": [{"item": "Create file", "value": 1.0}], "fio": [],
+        }
         self.assertEqual(lane_common.result_exit_code(data), 0)
 
 

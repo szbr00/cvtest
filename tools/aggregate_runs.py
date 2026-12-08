@@ -21,6 +21,9 @@ import lane_common  # noqa: E402
 
 STATUS_ORDER = ("passed", "known_failures", "failed", "build_failed",
                 "deploy_failed", "aborted")
+# not_run ranks lowest on purpose: a profile that skipped the benchmark must not
+# hide the verdict of one that measured it.
+PERF_STATUS_ORDER = ("not_run", "passed", "degraded", "failed")
 CLASS_OF_STATUS = {
     "passed": "passed",
     "known_failures": "known_failures",
@@ -96,6 +99,29 @@ def discover(root):
     return found
 
 
+def _merge_performance(runs):
+    """One performance block for the night, or None when nothing measured."""
+    blocks = [run["performance"] for _, run in runs
+              if isinstance(run.get("performance"), dict)]
+    if not blocks:
+        return None
+    merged = {"status": "not_run", "metadata": [], "fio": []}
+    for block in blocks:
+        for table in ("metadata", "fio"):
+            for row in block.get(table) or []:
+                if isinstance(row, dict) and row.get("item"):
+                    merged[table].append(row)
+        status = block.get("status")
+        if status in PERF_STATUS_ORDER:
+            merged["status"] = max((merged["status"], status), key=PERF_STATUS_ORDER.index)
+        if block.get("gate_mode") == "blocking":
+            merged["gate_mode"] = "blocking"
+        context = block.get("context")
+        if isinstance(context, dict) and "context" not in merged:
+            merged["context"] = context
+    return merged
+
+
 def merge(runs):
     """runs is a list of (run_dir, run_dict) ordered oldest first."""
     if not runs:
@@ -143,6 +169,16 @@ def merge(runs):
         merged["failure_attribution"] = attribution
     if build is not None:
         merged["build"] = build
+    performance = _merge_performance(runs)
+    if performance is not None:
+        merged["performance"] = performance
+    expected = []
+    for _, run in runs:
+        for suite in run.get("suites_expected") or []:
+            if isinstance(suite, str) and suite and suite not in expected:
+                expected.append(suite)
+    if expected:
+        merged["suites_expected"] = expected
     return merged
 
 

@@ -91,6 +91,38 @@ class RunSchemaTest(unittest.TestCase):
         for bad in ("LTP:posix", "ltp:../../etc", "ltp:posix cv", "ltp:"):
             self.assertNotRegex(bad, props["suite"]["pattern"])
 
+    def test_counts_carry_the_ltp_detail(self):
+        counts = self.schema["properties"]["suites"]["items"]["properties"]["counts"]
+        self.assertEqual(counts["required"], ["total", "passed", "failed", "skipped"])
+        for name in ("real_failed", "report_errors"):
+            self.assertEqual(counts["properties"][name]["type"], "integer")
+            self.assertEqual(counts["properties"][name]["minimum"], 0)
+
+    def test_expected_suite_list_is_optional_and_id_shaped(self):
+        props = self.schema["properties"]
+        self.assertIn("suites_expected", props)
+        self.assertNotIn("suites_expected", self.schema["required"])
+        self.assertRegex("ltp:fs_perms_simple", props["suites_expected"]["items"]["pattern"])
+        self.assertNotRegex("ltp:../../etc", props["suites_expected"]["items"]["pattern"])
+
+    def test_performance_block_is_optional_and_measured_only(self):
+        props = self.schema["properties"]
+        self.assertIn("performance", props)
+        self.assertNotIn("performance", self.schema["required"])
+        perf = props["performance"]
+        self.assertEqual(perf["required"], ["status", "metadata", "fio"])
+        self.assertFalse(perf["additionalProperties"])
+        self.assertIn("report_only", perf["properties"]["gate_mode"]["enum"])
+        for table in ("metadata", "fio"):
+            row = perf["properties"][table]["items"]
+            self.assertEqual(row["required"], ["item"])
+            self.assertFalse(row["additionalProperties"])
+            # Baseline values stay in config/full-chain-perf-baseline.json.
+            self.assertNotIn("baseline", row["properties"])
+            self.assertNotIn("status", row["properties"])
+            for number in ("samples", "errors"):
+                self.assertIn(number, row["properties"])
+
 
 if __name__ == "__main__":
     unittest.main()

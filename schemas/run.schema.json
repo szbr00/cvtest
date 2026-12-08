@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "cvtest run result (schema_version 3)",
-  "description": "One manifest-level aggregation per deploy+suite+build run. v2 adds build provenance and status=build_failed; v3 adds status=known_failures, local build images, the lane block and per-suite failure classification. Readers must continue to accept v1 and v2.",
+  "description": "One manifest-level aggregation per deploy+suite+build run. v2 adds build provenance and status=build_failed; v3 adds status=known_failures, local build images, the lane block, per-suite failure classification, the real_failed and report_errors counts, and the optional performance block. Readers must continue to accept v1 and v2.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "run_id", "started_at", "finished_at", "status", "host", "deploy", "suites", "failure_attribution", "cleanup", "artifacts"],
@@ -91,7 +91,17 @@
               "total": { "type": "integer", "minimum": 0 },
               "passed": { "type": "integer", "minimum": 0 },
               "failed": { "type": "integer", "minimum": 0 },
-              "skipped": { "type": "integer", "minimum": 0 }
+              "skipped": { "type": "integer", "minimum": 0 },
+              "real_failed": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Failures left after exclusion lists and the known-failure baseline are removed. Optional; the LTP detail table falls back to failed."
+              },
+              "report_errors": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cases where the LTP log and result.json disagree. Optional; 0 means no consistency problem was found."
+              }
             }
           },
           "success_rate": { "type": "number", "minimum": 0, "maximum": 1 },
@@ -109,6 +119,11 @@
           }
         }
       }
+    },
+    "suites_expected": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,31}:[a-z0-9][a-z0-9._-]{0,63}$" },
+      "description": "Optional: the suite ids the lane was asked to run. Lets the report show how many suites are still outstanding when a run is cut short."
     },
     "failure_attribution": {
       "oneOf": [
@@ -171,6 +186,80 @@
       "type": "array",
       "items": { "$ref": "#/$defs/relPath" },
       "description": "Evidence paths relative to the run directory so a run can be moved or archived."
+    },
+    "performance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "metadata", "fio"],
+      "description": "Optional benchmark evidence (v3 extension). Only this run's measurements belong here; baseline values, deltas and row verdicts are computed by the report chain from config/full-chain-perf-baseline.json.",
+      "properties": {
+        "status": { "enum": ["passed", "degraded", "failed", "not_run"] },
+        "gate_mode": {
+          "enum": ["report_only", "blocking"],
+          "default": "report_only",
+          "description": "report_only keeps performance out of the release decision; blocking makes a failed row NO-GO."
+        },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Conditions needed to judge comparability with the baseline. No host names, paths or addresses.",
+          "properties": {
+            "threads": { "type": ["integer", "null"] },
+            "small_file_count": { "type": ["integer", "null"] },
+            "duration_seconds": { "type": ["integer", "null"] },
+            "mount": { "type": ["string", "null"], "pattern": "^[a-z][a-z0-9_-]{0,31}$" },
+            "fs_type": { "type": ["string", "null"], "pattern": "^[a-z][a-z0-9_-]{0,31}$" }
+          }
+        },
+        "metadata": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["item"],
+            "properties": {
+              "item": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9 .-]{1,63}$" },
+              "value": { "type": ["number", "null"] },
+              "value_unit": { "enum": ["ops/s", null] },
+              "avg_cost_ms": { "type": ["number", "null"] },
+              "p50_ms": { "type": ["number", "null"] },
+              "p95_ms": { "type": ["number", "null"] },
+              "p99_ms": { "type": ["number", "null"] },
+              "max_ms": { "type": ["number", "null"] },
+              "samples": { "type": ["integer", "null"], "minimum": 0 },
+              "errors": { "type": ["integer", "null"], "minimum": 0 }
+            }
+          }
+        },
+        "fio": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["item"],
+            "properties": {
+              "item": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9 .-]{1,63}$" },
+              "speed_gib_s": { "type": ["number", "null"] },
+              "iops": { "type": ["number", "null"] },
+              "avg_cost_ms": { "type": ["number", "null"] },
+              "p50_ms": { "type": ["number", "null"] },
+              "p95_ms": { "type": ["number", "null"] },
+              "p99_ms": { "type": ["number", "null"] },
+              "max_ms": { "type": ["number", "null"] },
+              "samples": { "type": ["integer", "null"], "minimum": 0 },
+              "errors": { "type": ["integer", "null"], "minimum": 0 }
+            }
+          }
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "metadata_json": { "$ref": "#/$defs/relPath" },
+            "fio_json": { "$ref": "#/$defs/relPath" }
+          }
+        }
+      }
     }
   },
   "allOf": [
