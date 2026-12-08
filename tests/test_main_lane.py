@@ -230,6 +230,8 @@ class ManifestTest(unittest.TestCase):
         self.assertNotIn("/automation:/automation:ro", joined)
         self.assertIn("/repo/config/known-failures.txt:/known-failures:ro", joined)
         self.assertIn("RUN_NEXTEST=1", joined)
+        self.assertIn("RUN_ID=20261207_000000-p1-main", joined)
+        self.assertIn("LANE_NAME=main-lane", joined)
         self.assertIn("NEXTEST_PROFILE=ci-no-ufs", joined)
         self.assertIn("NEXTEST_TIMEOUT=7200", joined)
         self.assertIn("KNOWN_FAILURES=/known-failures", joined)
@@ -320,6 +322,7 @@ class EvidenceTest(unittest.TestCase):
 
     def test_result_exit_codes(self):
         self.assertEqual(main_lane.result_exit_code({"status": "passed"}), 0)
+        self.assertEqual(main_lane.result_exit_code({"status": "known_failures"}), 0)
         self.assertEqual(main_lane.result_exit_code({"status": "build_failed"}), 1)
         self.assertEqual(
             main_lane.result_exit_code(
@@ -341,8 +344,18 @@ class EvidenceTest(unittest.TestCase):
         )
 
 
+    def test_annotates_lane_identity(self):
+        run_json = os.path.join(self.tmp, "20261207_000000-p1-main", "run.json")
+        self._write(run_json, {"status": "passed"})
+        main_lane.annotate_lane(run_json, "20261207_000000-p1-main")
+        with open(run_json, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(
+            data["lane"],
+            {"name": "main-lane", "host_run_id": "20261207_000000-p1-main"},
+        )
 
-class LockTest(unittest.TestCase):
+
     def test_second_run_is_rejected(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -371,18 +384,21 @@ class ContainerScriptTest(unittest.TestCase):
     def test_refuses_to_leave_tracked_changes(self):
         self.assertIn("git status --porcelain -uno", self._script())
 
-    def test_hoists_cvdeploy_run_dir(self):
+    def test_cvdeploy_uses_host_chosen_run_id(self):
         script = self._script()
-        self.assertIn('mv -t "$RUNS_DIR"', script)
-        self.assertIn("! -name 'build-failure'", script)
+        self.assertIn('"${RUN_ID:?}"', script)
+        self.assertIn('--run-id "$RUN_ID"', script)
+        self.assertIn('"$RUNS_DIR/$RUN_ID/suites/nextest_', script)
+        self.assertIn('--run-json "$RUNS_DIR/$RUN_ID/run.json"', script)
+        self.assertNotIn('mv -t "$RUNS_DIR"', script)
 
     def test_runs_nextest_and_merges_into_run_json(self):
         script = self._script()
         self.assertIn("cargo nextest run", script)
         self.assertIn("nextest_junit_to_summary.py", script)
         self.assertIn("/cvtest/tools/known_failures.py", script)
-        self.assertIn('"tool": "nextest"', script)
-        self.assertIn('data.setdefault("suites", []).append(entry)', script)
+        self.assertIn("python3 /cvtest/lanes/nextest_merge.py", script)
+        self.assertNotIn('"tool": "nextest"', script)
 
 
 if __name__ == "__main__":

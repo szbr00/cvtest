@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Classify the nextest source suite and merge it into the run's run.json.
+
+Runs inside the container after cvdeploy has written run.json. The lane is
+green only when every failure is listed in the known-failure baseline:
+known-only runs get status `known_failures` (exit 0), any new or unclassified
+failure gets status `failed` with a `phase=tests` attribution.
+
+Exit status is the suite verdict (0 = passed or known-only, 1 = failed), so the
+container shell can use it directly.
+"""
+
+import argparse
+import json
+import os
+import sys
+
+SUITE_FAILED = 1
+SUITE_PASSED = 0
+
+
+def _load(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _int(value, default=0):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return max(int(value), 0)
+
+
+def classify(summary, classification, test_rc):
+    """Return the suite verdict and counters from the nextest evidence."""
+    total = _int(summary.get("total_tests"))
+    passed = _int(summary.get("passed_tests"))
+    failed = _int(summary.get("failed_tests"))
+    skipped = _int(summary.get("skipped_tests"))
+    have_summary = bool(summary) and (total > 0 or failed > 0 or passed > 0)
+
+    known = _int(classification.get("known"))
+    new = _int(classification.get("new"), failed)
+    stale = classification.get("stale")
+    if not isinstance(stale, int) or isinstance(stale, bool):
+        stale = len(classification.get("stale_entries") or [])
+
+    if not have_summary:
+        status = "failed"
+        reason = "test_harness_failed"
+    elif new > 0:
+        status = "failed"
+        reason = "test_failures"
+    elif failed > known + new:
+        status = "failed"
+        reason = "test_failures"
+    elif test_rc != 0 and known == 0:
+        status = "failed"
+        reason = "test_harness_failed"
+    else:
+        status = "passed"
+        reason = None
+
+    rate = None
+    if have_summary:
+        raw = summary.get("success_rate")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            rate = float(raw)
+            if rate > 1.0:
+                rate = rate / 100.0
+        else:
+            rate = float(passed) / float(total) if total else 0.0
+        rate = min(max(rate, 0.0), 1.0)
+
+    return {
+        "status": status,
+        "reason": reason,
+        "counts": {"total": total, "passed": passed, "failed": failed, "skipped": skipped},
+        "success_rate": rate,
+        "known": known,
+        "new": new,
+        "stale": stale,
+        "has_summary": have_summary,
+    }
+
+
+def apply_to_run(run, verdict, suite_name, result_rel, log_rel, duration_ms):
+    """Merge the nextest verdict into a run.json object; returns the new status."""
+    entry = {
+        "tool": "nextest",
+        "suite": suite_name,
+        "status": verdict["status"],
+        "json_path": result_rel,
+        "log_path": log_rel,
+        "counts": verdict["counts"],
+        "success_rate": verdict["success_rate"] if verdict["success_rate"] is not None else 0.0,
+        "duration_ms": duration_ms,
+        "classification": {
+            "known": verdict["known"],
+            "new": verdict["new"],
+            "stale": verdict["stale"],
+        },
+    }
+    run.setdefault("suites", []).append(entry)
+    current = run.get("status")
+    if current in (None, "passed"):
+        if verdict["status"] == "passed" and verdict["known"] > 0:
+            run["status"] = "known_failures"
+            run["failure_attribution"] = None
+        elif verdict["status"] == "passed":
+            run["status"] = "passed"
+            run["failure_attribution"] = None
+        else:
+            run["status"] = "failed"
+            run["failure_attribution"] = {
+                "phase": "tests",
+                "reason": verdict["reason"] or "test_failures",
+                "message": "nextest: %d known, %d new, %d failed of %d"
+                % (verdict["known"], verdict["new"],
+                   verdict["counts"]["failed"], verdict["counts"]["total"]),
+            }
+    return run["status"]
+
+
+def merge(nextest_dir, run_json, duration_ms, test_rc, profile):
+    suite_dir = nextest_dir
+    summary_path = os.path.join(suite_dir, "test_summary.json")
+    known_path = os.path.join(suite_dir, "known_failures.json")
+    result_path = os.path.join(suite_dir, "result.json")
+    log_path = os.path.join(suite_dir, "run.log")
+
+    summary = _load(summary_path)
+    classification = _load(known_path)
+    verdict = classify(summary, classification, test_rc)
+
+    result = {
+        "status": verdict["status"],
+        "counts": verdict["counts"],
+        "success_rate": verdict["success_rate"] if verdict["success_rate"] is not None else 0.0,
+        "duration_ms": duration_ms,
+        "exit_code": test_rc,
+        "known_failures": verdict["known"],
+        "new_failures": verdict["new"],
+        "stale_failures": verdict["stale"],
+    }
+    _write(result_path, result)
+
+    if os.path.isfile(run_json):
+        run = _load(run_json)
+        base = os.path.dirname(os.path.abspath(run_json))
+        suite_name = "nextest:" + profile
+        status = apply_to_run(
+            run,
+            verdict,
+            suite_name,
+            os.path.relpath(result_path, base),
+            os.path.relpath(log_path, base),
+            duration_ms,
+        )
+        artifacts = run.setdefault("artifacts", [])
+        for name in ("result.json", "run.log", "junit.xml", "test_summary.json",
+                     "known_failures.json"):
+            path = os.path.join(suite_dir, name)
+            if not os.path.isfile(path):
+                continue
+            rel = os.path.relpath(path, base)
+            if rel not in artifacts:
+                artifacts.append(rel)
+        _write(run_json, run)
+        print("nextest: status=%s known=%d new=%d" % (status, verdict["known"], verdict["new"]))
+    else:
+        print("nextest: run.json is missing; leaving suite evidence on disk", file=sys.stderr)
+        print("nextest: suite=%s known=%d new=%d" % (verdict["status"], verdict["known"], verdict["new"]))
+
+    return SUITE_PASSED if verdict["status"] == "passed" else SUITE_FAILED
+
+
+def _write(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+        handle.write("\n")
+    os.replace(tmp, path)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--nextest-dir", required=True)
+    parser.add_argument("--run-json", required=True)
+    parser.add_argument("--duration-ms", type=int, required=True)
+    parser.add_argument("--test-rc", type=int, required=True)
+    parser.add_argument("--profile", required=True)
+    args = parser.parse_args(argv)
+    return merge(args.nextest_dir, args.run_json, args.duration_ms, args.test_rc, args.profile)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

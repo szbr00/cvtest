@@ -17,6 +17,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lane_common import find_run_json, result_exit_code  # noqa: E402
+
 IMAGE_RE = re.compile(r"^(?:[^@\s]+@sha256:[0-9a-f]{64}|sha256:[0-9a-f]{64})$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SHORT_COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
@@ -29,10 +32,6 @@ class LaneError(Exception):
     def __init__(self, message, code=2):
         super().__init__(message)
         self.code = code
-
-
-def now_iso():
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _run(args, env=None):
@@ -328,6 +327,10 @@ def container_command(cfg, run_root, head, version, name, lanes_dir):
             "-e",
             "RUNS_DIR=/runs",
             "-e",
+            "RUN_ID=%s" % os.path.basename(run_root),
+            "-e",
+            "LANE_NAME=main-lane",
+            "-e",
             "SUITE=%s" % cfg["suite"],
             "-e",
             "EXPECTED_COMMIT=%s" % head,
@@ -363,6 +366,8 @@ def container_command(cfg, run_root, head, version, name, lanes_dir):
                 "KNOWN_FAILURES=/known-failures",
             ]
         )
+    if os.environ.get("GITHUB_RUN_ID"):
+        cmd.extend(["-e", "WORKFLOW_RUN_ID=%s" % os.environ["GITHUB_RUN_ID"]])
     cmd.extend(
         [
             "-e",
@@ -423,34 +428,6 @@ def run_container(cmd, log_path, name):
     return code, timed_out, oom, container_exit
 
 
-def find_run_json(run_root):
-    preferred = os.path.join(run_root, "build-failure", "run.json")
-    if os.path.isfile(preferred):
-        return preferred
-    candidates = []
-    for dirpath, dirnames, filenames in os.walk(run_root):
-        dirnames[:] = [name for name in dirnames if name not in ("work", "build-failure")]
-        if "run.json" in filenames:
-            candidates.append(os.path.join(dirpath, "run.json"))
-    if not candidates:
-        return None
-    return max(candidates, key=os.path.getmtime)
-
-
-def result_exit_code(data):
-    status = data.get("status")
-    if status == "passed":
-        return 0
-    attribution = data.get("failure_attribution") or {}
-    if status == "build_failed":
-        return 1
-    if status == "aborted" and attribution.get("reason") == "suite_aborted":
-        return 2
-    if status == "deploy_failed" and attribution.get("phase") == "preflight":
-        return 2
-    return 1
-
-
 def _atomic_write(path, data):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
@@ -481,37 +458,21 @@ def archive_build_evidence(run_json, build_log, build_version):
         _atomic_write(run_json, data)
 
 
-def record_failure(cfg, manifest_path, run_root, build_log, build_version, message, build_exit_code, started, finished):
-    args = [
-        sys.executable,
-        "-m",
-        "cvdeploy",
-        "record-build-failure",
-        "--manifest",
-        manifest_path,
-        "--run-dir",
-        os.path.join(run_root, "build-failure"),
-        "--reason",
-        "build_failed",
-        "--message",
-        message,
-        "--build-exit-code",
-        str(build_exit_code),
-        "--started-at",
-        started,
-        "--finished-at",
-        finished,
-        "--build-log",
-        build_log,
-        "--cvtest-bin",
-        os.path.join(cfg["cvtest"], "cvtest"),
-    ]
-    if os.path.isfile(build_version):
-        args.extend(["--build-version", build_version])
-    env = dict(os.environ, PYTHONPATH=cfg["cvtest"])
-    proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
-    sys.stdout.write(proc.stdout)
-    return proc.returncode
+def annotate_lane(run_json, host_run_id):
+    """Record the lane identity in run.json; the public report never copies it."""
+    with open(run_json, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    lane = {
+        "name": os.environ.get("LANE_NAME", "").strip() or "main-lane",
+        "host_run_id": host_run_id,
+    }
+    workflow_run = os.environ.get("GITHUB_RUN_ID") or os.environ.get("WORKFLOW_RUN_ID")
+    if workflow_run:
+        lane["workflow_run_id"] = workflow_run
+    if data.get("lane") == lane:
+        return
+    data["lane"] = lane
+    _atomic_write(run_json, data)
 
 
 def check_host(cfg, dry_run):
@@ -578,10 +539,8 @@ def main(argv=None):
         if args.dry_run:
             print("lane: %s" % " ".join(cmd))
             return 0
-        started = now_iso()
         log_path = os.path.join(run_root, "work", "lane.log")
         code, timed_out, oom, container_exit = run_container(cmd, log_path, name)
-        finished = now_iso()
         run_json = find_run_json(run_root)
         build_log = os.path.join(run_root, "work", "build.log")
         build_version = os.path.join(cfg["repo"], "build", "dist", "build-version")
@@ -589,29 +548,18 @@ def main(argv=None):
             print("lane: docker did not start the container (exit %s)" % code, file=sys.stderr)
             return 2
         if run_json is None:
+            # The container owns failure evidence (record-build-failure); the
+            # host must not invent a run.json it cannot attribute.
+            message = "lane container exited %s without run.json" % code
             if timed_out:
-                message = "lane container timed out after %ds" % cfg["lane_timeout"]
-            else:
-                message = "lane container exited %s without run.json" % code
+                message = "lane container timed out after %ds without run.json" % cfg["lane_timeout"]
             if oom:
                 message += "; container was OOMKilled"
             if container_exit is not None:
                 message += "; container exit_code=%d" % container_exit
-            rc = record_failure(
-                cfg,
-                manifest_path,
-                run_root,
-                build_log,
-                build_version,
-                message,
-                code if code is not None else 1,
-                started,
-                finished,
-            )
-            run_json = find_run_json(run_root)
-            if run_json is None:
-                print("lane: no run.json after fallback (record-build-failure rc=%d)" % rc, file=sys.stderr)
-                return 2
+            print("lane: %s (log: %s)" % (message, log_path), file=sys.stderr)
+            return 2
+        annotate_lane(run_json, os.path.basename(run_root))
         archive_build_evidence(run_json, build_log, build_version)
         with open(run_json, "r", encoding="utf-8") as handle:
             result = json.load(handle)

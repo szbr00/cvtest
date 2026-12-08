@@ -3,7 +3,7 @@
 # then deploy and run one suite through cvdeploy.
 set -Eeuo pipefail
 
-: "${MANIFEST:?}" "${RUNS_DIR:?}" "${SUITE:?}" "${EXPECTED_COMMIT:?}" "${EXPECTED_VERSION:?}"
+: "${MANIFEST:?}" "${RUNS_DIR:?}" "${RUN_ID:?}" "${SUITE:?}" "${EXPECTED_COMMIT:?}" "${EXPECTED_VERSION:?}"
 
 cd /workspace
 git config --global --add safe.directory /workspace
@@ -107,31 +107,28 @@ if [[ "${KEEP_CLUSTER:-0}" == "1" ]]; then
     --suite "$SUITE" \
     --cvtest-bin /cvtest/cvtest \
     --runs-dir "$RUNS_DIR" \
+    --run-id "$RUN_ID" \
     --keep-cluster
 else
   PYTHONPATH=/cvtest python3 -m cvdeploy run \
     --manifest "$MANIFEST" \
     --suite "$SUITE" \
     --cvtest-bin /cvtest/cvtest \
-    --runs-dir "$RUNS_DIR"
+    --runs-dir "$RUNS_DIR" \
+    --run-id "$RUN_ID"
 fi
 rc=$?
 set -e
 lane_rc="$rc"
 
-# cvdeploy always appends its own <timestamp>-<instance> directory. The host
-# wrapper already named the run root that way, so hoist the evidence one level
-# to keep the success layout identical to record-build-failure's.
-while IFS= read -r child; do
-  find "$child" -mindepth 1 -maxdepth 1 -exec mv -t "$RUNS_DIR" {} +
-  rmdir "$child"
-done < <(find "$RUNS_DIR" -mindepth 1 -maxdepth 1 -type d -name '*-*' ! -name 'build-failure')
+# cvdeploy writes straight into $RUNS_DIR/$RUN_ID, the directory the host
+# wrapper already named, so no evidence tree has to be hoisted afterwards.
 
 # Source-level suite. It runs after deploy/teardown so cluster resources are
 # already released, and a failure here does not erase the deploy evidence.
 nextest_failed=0
 if [[ "${RUN_NEXTEST:-1}" == "1" ]]; then
-  nextest_dir="$RUNS_DIR/suites/nextest_${NEXTEST_PROFILE}"
+  nextest_dir="$RUNS_DIR/$RUN_ID/suites/nextest_${NEXTEST_PROFILE}"
   mkdir -p "$nextest_dir"
   junit_src="/workspace/target/nextest/$NEXTEST_PROFILE/junit.xml"
   # A stale JUnit must not stand in for this run's result.
@@ -167,95 +164,19 @@ if [[ "${RUN_NEXTEST:-1}" == "1" ]]; then
       --output "$nextest_dir/known_failures.json" \
       >>"$nextest_dir/classify.log" 2>&1 || true
   fi
-  python3 - "$nextest_dir" "$duration_ms" "$test_rc" "$RUNS_DIR/run.json" <<'PY'
-import json
-import os
-import sys
-
-nextest_dir, duration_ms, test_rc, run_json = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
-suite = "nextest:" + os.environ["NEXTEST_PROFILE"]
-result_path = os.path.join(nextest_dir, "result.json")
-summary_path = os.path.join(nextest_dir, "test_summary.json")
-known_path = os.path.join(nextest_dir, "known_failures.json")
-
-summary = {}
-try:
-    with open(summary_path, "r", encoding="utf-8") as handle:
-        summary = json.load(handle)
-except (OSError, ValueError):
-    pass
-failed = int(summary.get("failed_tests", 0))
-known = 0
-new_failures = failed
-try:
-    with open(known_path, "r", encoding="utf-8") as handle:
-        classified = json.load(handle)
-    known = int(classified.get("known", 0))
-    new_failures = int(classified.get("new", failed))
-except (OSError, ValueError):
-    pass
-
-status = "passed"
-if test_rc != 0 or not summary or new_failures > 0:
-    status = "failed"
-rate = float(summary.get("success_rate", 0)) if summary else 0.0
-if rate > 1:
-    rate = rate / 100.0
-rate = min(max(rate, 0.0), 1.0)
-result = {
-    "status": status,
-    "counts": {
-        "total": int(summary.get("total_tests", 0)),
-        "passed": int(summary.get("passed_tests", 0)),
-        "failed": failed,
-        "skipped": int(summary.get("skipped_tests", 0)),
-    },
-    "success_rate": rate,
-    "duration_ms": duration_ms,
-    "exit_code": test_rc,
-    "known_failures": known,
-    "new_failures": new_failures,
-}
-with open(result_path + ".tmp", "w", encoding="utf-8") as handle:
-    json.dump(result, handle, indent=2)
-    handle.write("\n")
-os.replace(result_path + ".tmp", result_path)
-
-if not os.path.isfile(run_json):
-    print("nextest: run.json is missing; leaving suite evidence on disk", file=sys.stderr)
-    sys.exit(0)
-with open(run_json, "r", encoding="utf-8") as handle:
-    data = json.load(handle)
-entry = {
-    "tool": "nextest",
-    "suite": suite,
-    "status": status,
-    "json_path": os.path.relpath(result_path, os.path.dirname(run_json)),
-    "log_path": os.path.relpath(os.path.join(nextest_dir, "run.log"), os.path.dirname(run_json)),
-    "counts": result["counts"],
-    "success_rate": rate,
-    "duration_ms": duration_ms,
-}
-data.setdefault("suites", []).append(entry)
-artifacts = data.setdefault("artifacts", [])
-for name in ("result.json", "run.log", "junit.xml", "test_summary.json", "known_failures.json"):
-    path = os.path.join(nextest_dir, name)
-    if not os.path.isfile(path):
-        continue
-    rel = os.path.relpath(path, os.path.dirname(run_json))
-    if rel not in artifacts:
-        artifacts.append(rel)
-# Keep deploy failures as the top-level attribution; a source-test failure only
-# turns a passed run red, and the suite entry carries the detail in both cases.
-if status == "failed" and data.get("status") == "passed":
-    data["status"] = "failed"
-with open(run_json + ".tmp", "w", encoding="utf-8") as handle:
-    json.dump(data, handle, indent=2)
-    handle.write("\n")
-os.replace(run_json + ".tmp", run_json)
-print("nextest: status=%s known=%d new=%d" % (status, known, new_failures))
-PY
-  if ! grep -q '"status": "passed"' "$nextest_dir/result.json"; then
+  # Merge + vote live in lanes/nextest_merge.py: known-only failures keep the
+  # lane green (status known_failures), new or unclassified ones turn it red
+  # with a phase=tests attribution. The exit code is the suite verdict.
+  set +e
+  python3 /cvtest/lanes/nextest_merge.py \
+    --nextest-dir "$nextest_dir" \
+    --run-json "$RUNS_DIR/$RUN_ID/run.json" \
+    --duration-ms "$duration_ms" \
+    --test-rc "$test_rc" \
+    --profile "$NEXTEST_PROFILE"
+  merge_rc=$?
+  set -e
+  if [[ "$merge_rc" -ne 0 ]]; then
     nextest_failed=1
   fi
   if [[ "$lane_rc" -eq 0 && "$nextest_failed" -eq 1 ]]; then
