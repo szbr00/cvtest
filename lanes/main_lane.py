@@ -463,6 +463,10 @@ def container_command(cfg, run_root, head, version, name, lanes_dir, suite):
             # suite-only budget (nextest and perf are not part of it).
             "-e",
             "SUITE_BUDGET=%d" % int(cfg.get("suite_budget", cfg["lane_timeout"])),
+            # The whole container window, including the extras; the container
+            # never lets runltp outlive it.
+            "-e",
+            "CONTAINER_BUDGET=%d" % int(cfg["lane_timeout"]),
             "-e",
             "EXPECTED_COMMIT=%s" % head,
             "-e",

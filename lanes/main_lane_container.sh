@@ -101,12 +101,18 @@ with open(path, "w", encoding="utf-8") as handle:
     handle.write("\n")
 PY
 
-# The outer docker timeout covers build, cvdeploy and teardown. Hand runltp a
-# deadline inside the suite budget minus a 120 s reserve, so a hanging suite is
-# stopped and its result.json lands before the container is killed.
+# The suite budget starts when cvdeploy starts: a cold build must not eat the
+# suite's own cap. The container budget still bounds everything from container
+# start (build included), and 120 s cover the kill, teardown and run.json.
 suite_deadline=0
 if [[ "${SUITE_BUDGET:-0}" -gt 0 ]]; then
-  suite_deadline=$(( started_epoch + SUITE_BUDGET - 120 ))
+  suite_deadline=$(( $(date +%s) + SUITE_BUDGET - 120 ))
+  if [[ "${CONTAINER_BUDGET:-0}" -gt 0 ]]; then
+    outer_deadline=$(( started_epoch + CONTAINER_BUDGET - 120 ))
+    if (( outer_deadline < suite_deadline )); then
+      suite_deadline=$outer_deadline
+    fi
+  fi
 fi
 
 set +e

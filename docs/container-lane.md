@@ -243,12 +243,15 @@ timeout and the rest of the plan still runs.
 
 The outer container timeout alone would kill a hanging suite before it could
 write any evidence. The host therefore passes the suite's own budget as
-`SUITE_BUDGET` (extras excluded), and the container hands `cvdeploy --suite-deadline`
-the epoch that leaves a 120 s reserve inside it. cvdeploy converts that to
-`cvtest --timeout`, which stops runltp's whole process group at the deadline,
-writes `result.json` with `status: "timed_out"` and the cases seen so far, and
-exits 1. The run is then attributed as `suite_failed` with a
-`cvtest timed out after Ns` message instead of vanishing without a `run.json`.
+`SUITE_BUDGET` (extras excluded) and the whole window as `CONTAINER_BUDGET`.
+The container hands `cvdeploy --suite-deadline` the earlier of
+`now + SUITE_BUDGET` (clock starts at cvdeploy, so a cold build does not eat
+the suite cap) and `container start + CONTAINER_BUDGET`, minus a 120 s reserve.
+cvdeploy converts that to `cvtest --timeout`, which stops runltp's whole
+process group at the deadline, writes `result.json` with `status: "timed_out"`
+and the cases seen so far, and exits 1. The run is then attributed as
+`suite_failed` with a `cvtest timed out after Ns` message instead of vanishing
+without a `run.json`.
 
 `tools/aggregate_runs.py` turns those run directories into one run-shaped
 document with a `profiles` table, which is what

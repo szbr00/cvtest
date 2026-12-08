@@ -357,6 +357,7 @@ class ManifestTest(unittest.TestCase):
         self.assertIn("/runs/20261207_000000-p1-main:/runs", joined)
         self.assertIn("SUITE=ltp:posix-cv-smoke", joined)
         self.assertIn("SUITE_BUDGET=900", joined)
+        self.assertIn("CONTAINER_BUDGET=60", joined)
         self.assertIn("EXPECTED_COMMIT=" + "a" * 40, joined)
         self.assertIn("EXPECTED_VERSION=main-deadbee", joined)
         self.assertIn("--device /dev/fuse", joined)
