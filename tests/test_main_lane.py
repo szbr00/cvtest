@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPEC = importlib.util.spec_from_file_location(
@@ -499,12 +500,34 @@ class EvidenceTest(unittest.TestCase):
     def test_annotates_lane_identity(self):
         run_json = os.path.join(self.tmp, "20261207_000000-p1-main", "run.json")
         self._write(run_json, {"status": "passed"})
-        main_lane.annotate_lane(run_json, "20261207_000000-p1-main")
+        with mock.patch.dict(os.environ, {"LANE_NAME": ""}):
+            os.environ.pop("GITHUB_RUN_ID", None)
+            os.environ.pop("WORKFLOW_RUN_ID", None)
+            main_lane.annotate_lane(run_json, "20261207_000000-p1-main")
         with open(run_json, "r", encoding="utf-8") as handle:
             data = json.load(handle)
         self.assertEqual(
             data["lane"],
             {"name": "main-lane", "host_run_id": "20261207_000000-p1-main"},
+        )
+
+    def test_annotates_the_workflow_run_when_the_runner_supplies_one(self):
+        run_json = os.path.join(self.tmp, "20261207_000000-p1-main", "run.json")
+        self._write(run_json, {"status": "passed"})
+        with mock.patch.dict(
+            os.environ, {"LANE_NAME": "", "GITHUB_RUN_ID": "48010256272"}
+        ):
+            os.environ.pop("WORKFLOW_RUN_ID", None)
+            main_lane.annotate_lane(run_json, "20261207_000000-p1-main")
+        with open(run_json, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(
+            data["lane"],
+            {
+                "name": "main-lane",
+                "host_run_id": "20261207_000000-p1-main",
+                "workflow_run_id": "48010256272",
+            },
         )
 
     def test_records_the_ltp_plan_for_suites_remaining(self):
