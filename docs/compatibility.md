@@ -94,7 +94,9 @@ teardown/clean 不得删除该目录。manifest 顶层 `build` 块（`commit` 40
 ## 变更流程
 
 - curvine 发版后由执行者生成“矩阵 bump” PR（清单行 + 若有变化则 schema 版本），并附 checklist（T4）。
-- `run.json` 当前写 v2：新增 `build` 溯源块与 `build_failed` 状态；读取端仍兼容 v1。
-  v1 行保持冻结，不再扩展；后续语义变化必须提升 `schema_version` 并新增矩阵行。
+- `run.json` 当前写 v3：在 v2 的 `build` 溯源块与 `build_failed` 状态之上，新增
+  `known_failures` 状态、`phase=tests` 归因、`build.image_kind`、套件级
+  `classification`、私有 `lane` 块，并允许本地 `sha256:` 镜像 id；读取端仍兼容 v1/v2。
+  v1/v2 行保持冻结，不再扩展；后续语义变化必须提升 `schema_version` 并新增矩阵行。
 - deploy manifest 与 cluster 保持 v1：cluster 的 `artifact` 只新增可选 `build` 字段，
   不改既有字段语义。

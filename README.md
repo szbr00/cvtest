@@ -14,16 +14,15 @@ xfstests and CVbench are planned (see "Roadmap").
 
 ```
 cvtest                     # CLI entrypoint (python3, stdlib only)
-cvdeploy/                  # P1 deploy lifecycle (manifest/cluster v1, run.json v2)
-schemas/                   # contract schemas: manifest/cluster v1, run v2
+cvdeploy/                  # P1 deploy lifecycle (manifest/cluster v1, run.json v3)
+schemas/                   # contract schemas: manifest/cluster v1, run v3
 docs/                      # deploy contract (D1), compatibility (D2), container lane
 manifests/                 # P1 lane manifest (D3) + example deploy manifest
-lanes/lane-b.sh            # deploy -> suite -> teardown wrapper
-lanes/lane-b-stop.sh       # best-effort down, wired as the unit's ExecStopPost
 lanes/main_lane.py         # container lane, host half (checkout, docker, evidence)
 lanes/main_lane_container.sh # container half (build, deploy, nextest, teardown)
-systemd/                   # Lane B root oneshot unit and daily timer
-config/lane-b.env.example  # environment template for the root unit
+lanes/lane_common.py       # shared run.json lookup and exit-code mapping
+lanes/nextest_merge.py     # nextest classification merged into run.json
+legacy/                    # archived Lane B (runner, systemd unit/timer, env template)
 config/known-failures.txt  # nextest known-failure baseline for the container lane
 .github/workflows/container-nightly.yml # scheduled/dispatched container lane
 tests/                     # stdlib unittest suite (tests/run.sh)
@@ -168,16 +167,18 @@ Exit code: 0 = all tests passed AND runltp rc 0; 1 = failures; 2 = usage/env err
 `cvdeploy/` owns the lifecycle around a suite run: artifact verify, config
 patch, cluster start, four-layer readiness, teardown and `run.json`
 aggregation. The deploy manifest and `cluster.json` are frozen at
-`schema_version` 1; `run.json` is written as `schema_version` 2 (v1 is still
-readable). See [deploy-contract](docs/deploy-contract.md) (D1),
+`schema_version` 1; `run.json` is written as `schema_version` 3 (v1/v2 are
+still readable). See [deploy-contract](docs/deploy-contract.md) (D1),
 [compatibility](docs/compatibility.md) (D2) and the schemas under `schemas/`.
 
 Artifact sources: `release_url` (release lane), `file` (local/developer
 acceptance) and `build_dir` (nightly main lane). `build_dir` consumes an
 existing `build/dist` in place, requires the top-level `build` provenance block
-(40-hex commit, digest-pinned image, `dirty=false`) and records a `build` block
-in `run.json`; a failed build is written by `cvdeploy record-build-failure` as
-`status=build_failed` with exit code 1.
+(40-hex commit, digest-pinned or local `sha256:` image, `dirty=false`) and
+records a `build` block in `run.json`; a failed build is written by
+`cvdeploy record-build-failure` as `status=build_failed` with exit code 1.
+Schema v3 adds `status=known_failures` (exit 0), `failure_attribution.phase=tests`,
+`build.image_kind`, per-suite `classification` and the private `lane` block.
 
 Requirements: root (FUSE mount and LTP permission cases), fuse3 with
 `/dev/fuse`, LTP installed via `tools/ltp/install-ltp.sh`, and a filled-in
@@ -196,18 +197,16 @@ cp manifests/deploy-local.example.json manifests/deploy-local.json
 sudo PYTHONPATH=$PWD python3 -m cvdeploy doctor --manifest manifests/deploy-local.json
 
 # deploy -> ltp:posix-cv-smoke -> teardown -> runs/<run_id>/run.json
-sudo ./lanes/lane-b.sh
+sudo ./legacy/lane-b.sh
 ```
 
-Exit codes: `0` all passed, `1` deploy/suite/build operation failure
-(including `build_failed`), `2` usage or environment (invalid manifest, failed
-preflight). Failure type is read from `run.json.status` and
-`failure_attribution`; a missing `run.json` means the harness itself died.
-The scheduled path uses the root oneshot unit and daily timer in
-`systemd/curvine-lane-b.*` with
-`config/lane-b.env.example` as the environment template. The unit's
-`ExecStopPost` runs `lanes/lane-b-stop.sh`, so a timeout kill or cancellation
-still releases the state lock and stops leftover processes/mounts.
+Exit codes: `0` all passed (including `known_failures`), `1` deploy/suite/build
+operation failure (including `build_failed` and source-test failures), `2` usage
+or environment (invalid manifest, failed preflight). Failure type is read from
+`run.json.status` and `failure_attribution`; a missing `run.json` means the
+harness itself died. Lane B is archived under `legacy/` (root oneshot unit and
+daily timer in `legacy/systemd/`, template `legacy/lane-b.env.example`); the
+delivery path is the container lane below.
 
 ## Container lane (GitHub Actions)
 
@@ -264,4 +263,4 @@ runtime budget, and failure policy are explicit.
 3. xfstests: pick runnable groups from Curvine's POSIX support matrix, add per-group command files
 4. CVbench / fio performance lane on the same runner contract
 5. kirk migration for LTP >= 20260529 (runltp removed upstream)
-6. Deploy lane: `cvdeploy` lifecycle + `ltp:posix-cv-smoke` with `run.json` v2 (P1, accepted 2026-12-04; v2 adds `build` provenance and `build_failed`, 2026-12-07)
+6. Deploy lane: `cvdeploy` lifecycle + `ltp:posix-cv-smoke` with `run.json` v3 (P1, accepted 2026-12-04; v2 added `build` provenance and `build_failed` 2026-12-07; v3 adds `known_failures`, `phase=tests`, `image_kind`, `classification` and `lane`, 2026-12-08)

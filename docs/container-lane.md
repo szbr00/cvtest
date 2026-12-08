@@ -29,6 +29,14 @@ Dispatch inputs:
 The schedule repository guard is a literal string; retarget it if the delivery
 repo moves.
 
+The workflow has two jobs. `unit-tests` checks out the repo, installs
+`jsonschema` and runs `bash tests/run.sh` on the stock runner, so contract
+fixtures are schema-validated without touching the privileged lane. `lane`
+performs the container run described here. Every third-party action is pinned
+to a commit SHA (`actions/checkout` v4.2.2, `actions/cache` v4.2.3,
+`actions/upload-artifact` v4.6.2) and both checkouts set
+`persist-credentials: false`.
+
 ## Image policy
 
 The default is a digest-pinned image:
@@ -82,7 +90,7 @@ Artifacts on the runner (`runs/`, uploaded whole, 30-day retention):
 
 ```
 runs/<timestamp>-gha-main/
-  run.json                  # schema v2 aggregate
+  run.json                  # schema v3 aggregate (v1/v2 still readable)
   work/manifest.json        # build_dir manifest, toolchain recorded
   work/lane.log             # docker run log
   logs/                     # deploy logs, build.log, build-version
@@ -92,6 +100,13 @@ runs/<timestamp>-gha-main/
 runs/public-report.md       # sanitized public report, generated on every run
 runs/public-report.json     # date, slug, filename, verdict, bytes
 ```
+
+The host names the run directory and passes it to the container as
+`--run-id`, so a deploy/suite `run.json` identity and the host directory
+always agree. A container-side build failure is written to
+`runs/<run>/build-failure/run.json` instead, and `find_run_json` prefers it.
+The host records `lane {name, host_run_id, workflow_run_id?}` in whichever
+`run.json` it reports; the public report never copies that block.
 
 `GITHUB_STEP_SUMMARY` gets the same content in Markdown, rendered by
 `tools/render_run_summary.py`: status, commit/version/image/toolchain, per-suite
@@ -112,12 +127,14 @@ manual dispatch sets `publish: true`. See
 
 ## Failure semantics
 
-- Source-test failure with `new_failures > 0` turns the run `failed` (lane exit
-  1) while keeping deploy attribution null.
-- Failures classified as known (`config/known-failures.txt`) are recorded in
-  `known_failures.json`. The current merge still marks the run failed even when
-  no new failure exists; the refactor plan tracks normalizing that status and
-  exit code. The public report treats known-only as a GO in the meantime.
+- Source-test failures are merged into `run.json` by `lanes/nextest_merge.py`
+  with a per-suite `classification {known, new, stale}`.
+- Known-only failures turn the run `known_failures` and the lane exits 0
+  (green); the public report renders that as a GO.
+- A new or unclassified failure turns the run `failed` with
+  `failure_attribution {phase: "tests", reason: "test_failures"}` (exit 1). A
+  missing summary or a harness crash without known failures reports
+  `reason: "test_harness_failed"`.
 - Deploy failures stay `deploy_failed`/`aborted` (exit 1/2) and take precedence
   over the nextest result.
 - Known-failure entries are `package::test_file::test_case` lines; blank lines

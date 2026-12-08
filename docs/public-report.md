@@ -27,11 +27,10 @@ opt-in:
 | `vars.PUBLISH_TEST_REPORTS == 'true'` | Repository variable in the cvtest repo |
 | `schedule` event | Scheduled runs publish automatically when the gate is on |
 | `workflow_dispatch` + `publish: true` | Manual runs publish only when asked |
-| `secrets.TEST_REPORTS_DISPATCH_TOKEN` | Fine-grained token that may create a `repository_dispatch` in `CurvineIO/test-reports` |
+| `secrets.TEST_REPORTS_DISPATCH_TOKEN` | Fine-grained token with **Contents: read and write** on `CurvineIO/test-reports`; `repository_dispatch` requires contents write |
 
-The token only needs permission to dispatch to the target repository. The
-receiving repository commits with its own `GITHUB_TOKEN`; cvtest never gets
-write access to the public site.
+A classic PAT would need the `repo` scope. The receiving repository commits with
+its own `GITHUB_TOKEN`; cvtest never gets direct write access to the public site.
 
 ## Report contract
 
@@ -42,7 +41,8 @@ write access to the public site.
 - Front matter: `title`, `linkTitle`, `date`, `weight: -YYYYMMDD`,
   `tags: [container-lane, daily, go|no-go]`.
 - Body H2 order: **Quality conclusion**, **Test results**, **Failures and
-  attribution** (only when there are failures or a NO-GO), **Follow-up**.
+  attribution** (only when there are failures or a NO-GO), **Follow-up**, then
+  the fixed **Publication note** used by the existing reports.
 - No body H1; Hextra renders the front matter title as the page heading.
 - Status cells are exactly `PASS` / `FAIL` / `SKIPPED`; no backticks around
   them, so Hextra can render status dots.
@@ -52,8 +52,10 @@ Verdict mapping:
 | Run state | Verdict |
 | --- | --- |
 | `passed` | GO |
-| `failed`, all failures in the known baseline | GO with known failures |
+| `known_failures` (lane exit 0) | GO with known failures |
+| `failed`, all failures in the known baseline (legacy v2) | GO with known failures |
 | `failed`, at least one new failure | NO-GO |
+| `failed`, a failed suite has no usable classification | NO-GO (fail closed) |
 | `build_failed`, `deploy_failed`, `aborted` | NO-GO |
 | leftover processes or mounts | NO-GO |
 

@@ -6,6 +6,13 @@
 > 分工：Phase 0–4、6 由重构负责人执行；Phase 5（公开测试报告）由 Qoder
 > 单独落地。两边通过第 7 节的接口解耦。
 
+> **实现状态（2026-12-08）**：Phase 1–5 的代码已在 `feat/gha-container-lane`
+> 工作树完成，尚未提交——run.json v3 写入/读取与真实 fixture、nextest 合并
+> 模块、host 命名 run_id、GHA action SHA 固定与 unit-tests job、Lane B 归档到
+> `legacy/`、公开报告接入 workflow。Phase 0 的冻结提交/tag 与 Phase 6（托管
+> runner 连续窗口观察）待重构负责人执行；Phase 5 的发布开关也待首轮校验后
+> 启用。
+
 ## 1. 交付目标
 
 用一条 GitHub Actions 定时任务替代原来的 M1 / Lane B 多条本地链路：
@@ -31,12 +38,10 @@
 - 交付仓库是 `/data/cvtest-migrate`，不是
   `/home/myles/桌面/project/curvine-automation`；后者是前身草稿，契约与
   cvdeploy 已分叉，不应再作为交付源。
-- 当前分支 `feat/gha-container-lane`，以下文件尚未提交：
-  `.github/`、`config/known-failures.txt`、`docs/container-lane.md`、
-  `lanes/main_lane.py`、`lanes/main_lane_container.sh`、
-  `tools/known_failures.py`、`tools/render_run_summary.py`、
-  `tools/ensure-loose-tag-refs.sh` 及对应测试；`README.md` 有未提交修改。
-- 本地已有两次真实 run 证据：
+- 当前分支 `feat/gha-container-lane`，工作树含 Phase 1–5 的未提交改动：
+  workflow、lane、cvdeploy、schema、测试、文档和 `legacy/` 归档。交接第一步
+  按 Phase 0 分组提交并打 tag，不要把这些改动混成一个提交。
+- 本地已有多次真实 run 证据，其中两次作为主要 fixture：
   `/data/curvine-main-lane-runs/20261208_091946-p1-main/run.json`（passed，
   LTP 53/53）和 `/data/curvine-main-lane-runs/20261207_190217-p1-main/run.json`
   （failed，nextest 4020 中 12 失败，11 known + 1 new）。
@@ -165,6 +170,11 @@ run 产出合法 run.json。
 
 ### Phase 5：公开测试报告（Qoder，可与 1–4 并行）
 
+状态：已落地，等待开关启用。生成器 `tools/render_public_report.py`、发布器
+`tools/publish_public_report.py`、单测 `tests/test_public_report.py` 和
+ingest 工作流 `CurvineIO/test-reports/.github/workflows/ingest-report.yml`
+均已实现；`container-nightly.yml` 已接入生成与受控发布步骤。
+
 见第 7 节。重构负责人只需保证接口字段不被无意改名；若必须改，同一 PR 更新
 `tools/render_public_report.py` 并跑其单测。
 
@@ -190,8 +200,9 @@ run 产出合法 run.json。
 - 文件路径：`content/reports/YYYY-MM-DD-container-lane.md`；同一天重跑覆盖。
 - 日期：取 `started_at` 的 UTC 日历日，避免 Hugo 把 `00:00Z` 当成未来文章；
   不发布起止时间。`weight: -YYYYMMDD`。
-- 判定：deploy/build/aborted、存在 new failure、cleanup 非零 → NO-GO；
-  passed 或仅 known 失败 → GO。报告不因 NO-GO 退出非零，由 lane 决定 CI 结果。
+- 判定：deploy/build/aborted、存在 new failure、失败 suite 缺少有效分类、cleanup
+  非零 → NO-GO；passed 或仅 known 失败 → GO。报告不因 NO-GO 退出非零，由 lane
+  决定 CI 结果。
 
 ### 7.2 脱敏
 
@@ -213,8 +224,9 @@ H1、原始错误文本。失败用例名用白名单字符过滤。
   现有 `pages.yml` 负责构建、部署和 30 天清理。
 - 开关：仓库变量 `PUBLISH_TEST_REPORTS=true`；定时任务自动发布，手动
   `workflow_dispatch` 仅在 `publish=true` 时发布。
-- 凭据：cvtest 只持有可 dispatch 的细粒度 token（secret
-  `TEST_REPORTS_DISPATCH_TOKEN`）；test-reports 不接收 cvtest 的写权限。
+- 凭据：cvtest 只持有 test-reports 的细粒度 token（secret
+  `TEST_REPORTS_DISPATCH_TOKEN`，Contents 读写）；test-reports 不接收 cvtest
+  的直接写权限。
 - 首轮只生成 artifact、不发布；校验器和 Hugo 构建通过后再打开开关。
 
 ### 7.4 重构约束
@@ -258,7 +270,7 @@ python3 tools/publish_public_report.py \
 | 托管 runner 磁盘/时间不足 | 构建或 nextest 被 OOM/超时 | 保留 `CARGO_PROFILE_DEV_DEBUG=line-tables-only`、`CARGO_INCREMENTAL=0`、4 jobs；观察首次真实 run 后再调 |
 | 镜像 digest 漂移 | 结果不可复现 | 只用 digest；`build_image` 仅手动验证，并在 run.json 标 `local` |
 | known baseline 漂移 | 误把 new 当 known | 每次变更基线走 review；报告列出 stale entries |
-| dispatch token 权限过大 | 公开仓库被写入非报告内容 | 细粒度 token 仅 dispatch；ingest 侧做内容校验 |
+| dispatch token 权限过大 | 公开仓库被写入非报告内容 | 细粒度 token 只授予 test-reports 的 Contents 读写；ingest 侧再做内容校验 |
 | 报告日期时区 | Hugo 跳过未来文章 | 用 UTC 日期；生成后校验 `date <= today` |
 | schema v3 reader 不兼容 | 旧消费者读不了 | 新字段可选；保留 v1/v2；先写后读 |
 | 同一天多次 run | 报告覆盖 | 约定覆盖最新；文件名固定；不追加重复文章 |
@@ -276,7 +288,7 @@ python3 tools/publish_public_report.py \
 - `docs/container-lane.md`：触发、镜像、缓存、artifact、失败语义
 - `docs/deploy-contract.md`：cvdeploy 生命周期与退出码
 - `docs/compatibility.md`：build_dir 与 V2 决议
-- `schemas/run.schema.json`：run.json v2（待升级 v3）
+- `schemas/run.schema.json`：run.json v3（v1/v2 仍可读）
 - `.github/workflows/container-nightly.yml`：当前唯一 GHA 入口
 - `lanes/main_lane.py` / `lanes/main_lane_container.sh`：host/container 两半
 - `tools/render_run_summary.py`：Step Summary 渲染
