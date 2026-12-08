@@ -148,6 +148,8 @@ jobs:
           RUSTUP_TOOLCHAINS_DIR: ${{ runner.workspace }}/cvtest-cache/rustup
           INSTANCE_ID: gha-fullchain-fast
           IMAGE: ${{ env.IMAGE }}
+          RUSTUP_DIST_SERVER: https://static.rust-lang.org
+          RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
           MAIN_BRANCH: ${{ inputs.ref || 'main' }}
           FETCH: '0'
           UPDATE: '0'
@@ -246,6 +248,7 @@ jobs:
             -v "${{ runner.workspace }}/cvtest-cache/cargo:/root/.cargo/registry" \
             -v "${{ runner.workspace }}/cvtest-cache/rustup:/root/.rustup" \
             -e "IMAGE=${{ env.IMAGE }}" \
+            ${{ matrix.runner_kind == 'hosted' && '-e RUSTUP_DIST_SERVER=https://static.rust-lang.org -e RUSTUP_UPDATE_ROOT=https://static.rust-lang.org/rustup' || '' }} \
             -e "REPO_ROOT=/workspace" \
             -e "CVTEST_ROOT=/cvtest" \
             -e "INSTANCE_ID=gha-fc-${{ github.run_id }}-${{ matrix.profile }}" \

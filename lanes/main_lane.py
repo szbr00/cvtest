@@ -417,6 +417,11 @@ def container_command(cfg, run_root, head, version, name, lanes_dir, suite):
         )
     if os.environ.get("GITHUB_RUN_ID"):
         cmd.extend(["-e", "WORKFLOW_RUN_ID=%s" % os.environ["GITHUB_RUN_ID"]])
+    # The image pins the CN rsproxy mirror; a hosted runner usually needs the
+    # official dist server instead, and this is how the workflow overrides it.
+    for name in ("RUSTUP_DIST_SERVER", "RUSTUP_UPDATE_ROOT"):
+        if os.environ.get(name):
+            cmd.extend(["-e", "%s=%s" % (name, os.environ[name])])
     cmd.extend(
         [
             "-e",
