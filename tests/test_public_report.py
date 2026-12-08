@@ -542,6 +542,23 @@ class AttributionTest(unittest.TestCase):
         self.assertNotIn("c" * 64, text)
         self.assertIn("| fetch01 | ltp:posix-cv-smoke | FAILED | - | g-ltp-eio |", text)
 
+    def test_an_unlisted_mount_root_is_still_an_absolute_path(self):
+        # The lane invents mount names, so the rule cannot list known roots.
+        text, _ = self._render([
+            {"case": "fetch01", "status": "FAILED",
+             "error": "chown(/nvme1/acl01) returned errno 13", "group": "g-ltp-eio"},
+        ])
+        self.assertIn("| fetch01 | ltp:posix-cv-smoke | FAILED | - | g-ltp-eio |", text)
+        self.assertNotIn("/nvme1", text)
+
+    def test_a_unit_slash_is_not_a_path(self):
+        text, _ = self._render([
+            {"case": "fetch01", "status": "FAILED", "error": "throughput under 10 GiB/s",
+             "group": "g-ltp-eio"},
+        ])
+        self.assertIn("| fetch01 | ltp:posix-cv-smoke | FAILED | throughput under 10 GiB/s |"
+                      " g-ltp-eio |", text)
+
     def test_no_evidence_keeps_every_attribution_block_absent(self):
         run_dir, run = make_run(self.tmp, status="failed", suites=[suite(
             "ltp", "posix-cv-smoke", "failed",

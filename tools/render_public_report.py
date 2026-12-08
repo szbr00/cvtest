@@ -69,7 +69,10 @@ PERF_SLASH_HEADERS = {"Speed GiB/s", "Baseline Speed GiB/s"}
 CJK_RE = re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
 H1_RE = re.compile(r"^# ", re.M)
 FORBIDDEN = (
-    (re.compile(r"(?:^|[\s(\[])/(?:data|var|home|root|tmp|opt|usr|etc|workspace|cvtest|runs|mnt)(?:/|\b)"), "absolute path"),
+    # Any rooted segment, not a list of known roots: a mount under a name the
+    # lane invents (/nvme1, /curvine) is still a path, and the writers only
+    # reject a slash after whitespace.
+    (re.compile(r"(?:^|[\s(\[])/(?!/)[A-Za-z0-9._-]+(?:/|\b)"), "absolute path"),
     (re.compile(r"~[/\\]"), "home path"),
     (re.compile(r"file://", re.I), "file URL"),
     (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "IPv4 address"),
