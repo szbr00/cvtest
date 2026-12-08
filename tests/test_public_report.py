@@ -336,6 +336,18 @@ class RenderTest(unittest.TestCase):
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 
+    def test_underscored_suite_names_survive_sanitizing(self):
+        run_dir, run = make_run(self.tmp, suites=[
+            suite("ltp", "fs_perms_simple", "passed",
+                  {"total": 18, "passed": 18, "failed": 0, "skipped": 0},
+                  result=dict(LTP_OK, suite="fs_perms_simple", total_count=18,
+                              test_cases=[{"name": "chmod01", "status": "PASSED"}])),
+        ])
+        text, meta = self.render(run_dir, run)
+        self.assertIn("| ltp:fs_perms_simple | PASS | 18 |", text)
+        self.assertNotIn("unknown:unknown", text)
+        self.assert_public(text)
+
     def test_profiles_add_a_summary_table(self):
         run_dir, run = make_run(self.tmp, status="known_failures", suites=[
             suite("ltp", "posix-cv-smoke", "passed",

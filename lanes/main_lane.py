@@ -82,7 +82,7 @@ def _env_int(env, name, default):
 
 
 DEFAULT_SUITES = "ltp:posix-cv-smoke"
-SUITE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*:[A-Za-z0-9][A-Za-z0-9._-]*$")
+SUITE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}:[a-z0-9][a-z0-9._-]{0,63}$")
 
 
 def suite_list(env):

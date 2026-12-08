@@ -83,6 +83,14 @@ class RunSchemaTest(unittest.TestCase):
         self.assertIn('"const": "build_failed"', text)
         self.assertIn('"required": ["build"]', text)
 
+    def test_suite_ids_cover_upstream_ltp_names(self):
+        props = self.schema["properties"]["suites"]["items"]["properties"]
+        for name in ("posix-cv-smoke", "fs_perms_simple", "fcntl-locktests", "syscalls-jfs"):
+            self.assertRegex("ltp:" + name, props["suite"]["pattern"])
+        self.assertRegex("nextest", props["tool"]["pattern"])
+        for bad in ("LTP:posix", "ltp:../../etc", "ltp:posix cv", "ltp:"):
+            self.assertNotRegex(bad, props["suite"]["pattern"])
+
 
 if __name__ == "__main__":
     unittest.main()

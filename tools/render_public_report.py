@@ -24,8 +24,8 @@ MAX_CASES = 50
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 WEIGHT_RE = re.compile(r"^-?\d{8}$")
-SAFE_SUITE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*:[a-z0-9][a-z0-9-]*$")
-SAFE_TOOL_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+SAFE_SUITE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}:[a-z0-9][a-z0-9._-]{0,63}$")
+SAFE_TOOL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
 SAFE_CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
 SAFE_WORD_RE = re.compile(r"^[a-z][a-z_]{0,63}$")
 

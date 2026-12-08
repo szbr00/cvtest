@@ -186,9 +186,16 @@ class ConfigTest(unittest.TestCase):
         cfg = main_lane.load_config(self._env(SUITE="ltp:posix-cv-edge"))
         self.assertEqual(cfg["suites"], ["ltp:posix-cv-edge"])
 
+    def test_suites_accept_upstream_ltp_names(self):
+        cfg = main_lane.load_config(
+            self._env(SUITES="ltp:fs_perms_simple,ltp:fcntl-locktests")
+        )
+        self.assertEqual(cfg["suites"], ["ltp:fs_perms_simple", "ltp:fcntl-locktests"])
+
     def test_suites_must_look_like_tool_names(self):
-        with self.assertRaises(main_lane.LaneError):
-            main_lane.load_config(self._env(SUITES="ltp posix-cv-smoke"))
+        for bad in ("LTP:posix-cv-smoke", "ltp posix-cv-smoke", "ltp:", "ltp:../../etc"):
+            with self.assertRaises(main_lane.LaneError):
+                main_lane.load_config(self._env(SUITES=bad))
 
     def test_suites_reject_a_shell_injection(self):
         with self.assertRaises(main_lane.LaneError):
