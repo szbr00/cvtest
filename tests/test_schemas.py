@@ -123,6 +123,46 @@ class RunSchemaTest(unittest.TestCase):
             for number in ("samples", "errors"):
                 self.assertIn(number, row["properties"])
 
+    def test_attribution_evidence_is_optional(self):
+        props = self.schema["properties"]
+        for name in ("failure_groups", "risks"):
+            self.assertIn(name, props)
+            self.assertNotIn(name, self.schema["required"])
+        self.assertEqual(props["risks"]["maxItems"], 8)
+        self.assertEqual(props["risks"]["items"]["maxLength"], 160)
+        group = props["failure_groups"]["items"]
+        self.assertEqual(group["required"], ["id"])
+        self.assertFalse(group["additionalProperties"])
+        keys = group["properties"]
+        self.assertEqual(keys["id"]["$ref"], "#/$defs/groupId")
+        self.assertRegex("g-ltp-eio", self.schema["$defs"]["groupId"]["pattern"])
+        self.assertNotRegex("/data/g-ltp", self.schema["$defs"]["groupId"]["pattern"])
+        self.assertEqual(keys["class"]["enum"],
+                         ["pre_existing_failure", "harness_failure",
+                          "unknown_failure", "product_failure"])
+        self.assertEqual(keys["layer"]["enum"],
+                         ["build", "product", "config", "environment", "harness"])
+        self.assertEqual(keys["confidence"]["enum"], ["low", "medium", "high"])
+        # A URL cannot reach the report, so the schema rejects one at the door.
+        self.assertNotRegex("https://github.com/x/issues/1", keys["issue"]["pattern"])
+        self.assertRegex("1701", keys["issue"]["pattern"])
+        self.assertEqual(keys["cases"]["items"]["$ref"], "#/$defs/caseName")
+
+    def test_per_case_detail_is_bounded(self):
+        entry = self.schema["properties"]["suites"]["items"]["properties"]
+        self.assertIn("failed_cases", entry)
+        cases = entry["failed_cases"]
+        self.assertEqual(cases["type"], "array")
+        self.assertEqual(cases["maxItems"], 200)
+        item = cases["items"]
+        self.assertEqual(item["required"], ["case"])
+        self.assertFalse(item["additionalProperties"])
+        self.assertEqual(item["properties"]["error"]["maxLength"], 200)
+        self.assertEqual(item["properties"]["case"]["$ref"], "#/$defs/caseName")
+        self.assertRegex("inode02", self.schema["$defs"]["caseName"]["pattern"])
+        self.assertNotRegex("/data/inode02", self.schema["$defs"]["caseName"]["pattern"])
+        self.assertEqual(entry["counts"]["properties"]["source_failed"]["type"], "integer")
+
 
 if __name__ == "__main__":
     unittest.main()

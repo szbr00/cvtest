@@ -86,12 +86,12 @@ Baseline VALUE | VALUE delta | Baseline P99 | P99 delta | Status`）与 FIO
   confidence / issue / verification / cases`
 - `cases[]`：`case / suite / status / error / group`
 
-容器 lane 的 `run.json` v3 没有对应字段，而 schema 是 `additionalProperties: false`，
-所以这一段必须测试侧先落盘，链路侧才渲染得出来。
+容器 lane 的 `run.json` v3 原来没有对应字段，而 schema 是 `additionalProperties:
+false`；2026-12-08 链路侧已按 C.2 放通并实现渲染（见下），测试侧只需落盘。
 
 ### C.1 需要测试侧写的字段
 
-| legacy 段落 | 容器报告现状 | 建议 run.json 字段 |
+| legacy 段落 | 未落盘时容器报告的现状 | 建议 run.json 字段 |
 | --- | --- | --- |
 | `### Failure analysis`（每组 Class / Failure layer / Root-cause confidence / Root cause / Recommendation） | 整节缺失 | 顶层可选 `failure_groups[]`：`{id, class, layer, confidence, hypothesis, recommendation, cases[], issue}` |
 | `### Failed case summary`（Case / Suite / Package / Status / Key error / Root group） | 只有 case 名平铺列表 | `suites[].failed_cases[]`：`{case, suite, status, error, group}`；`error` 受 E 节白名单约束 |
@@ -106,16 +106,27 @@ unknown_failure / product_failure`；`confidence` 取 `low / medium / high`；`l
 `build / product / config / environment / harness`。一个 case 只归一个 group；未归因的
 case 留空 `group`，链路侧计入"未分类"并把归因门禁判为 FAIL。
 
-### C.2 链路侧配套（等 C.1 有数据后由我做）
+### C.2 链路侧配套（已完成，2026-12-08）
 
-1. `schemas/run.schema.json`：放通 `failure_groups[]`、`suites[].failed_cases[]`、
-   `counts.source_failed`、`risks[]`。
-2. `tools/aggregate_runs.py`：多 run 合并时按 `group.id` 去重并合并 `cases`。
-3. `tools/render_public_report.py`：新增 Failure analysis、Failed case summary、
-   Common root-cause groups 三节；`### Next actions` 改为逐组 recommendation 列表；
-   Quality gates 加 Failure attribution 行；reconciliation 补 Source failures 列。
-4. 脱敏：`error`、`hypothesis`、`recommendation`、`risks` 全部走 E 节的白名单正则，
-   先截断再校验；URL、路径、IP、commit 一律拒。
+1. `schemas/run.schema.json`：已放通顶层可选 `failure_groups[]`（`required: [id]`，
+   ≤40 组，`id` 必须是 `g-` 前缀的小写 slug，`issue` 只允许 `^[A-Za-z0-9._-]{1,32}$`
+   这种纯文本编号，URL 直接被 schema 拒）、`suites[].failed_cases[]`（≤200 条，
+   `required: [case]`，`error` ≤200 字符）、`counts.source_failed`、顶层 `risks[]`
+   （≤8 条，每条 ≤160 字符）。四处都是可选，缺字段的老 run 照常通过校验。
+2. `tools/aggregate_runs.py`：多 run 合并按 `group.id` 去重，`cases` 求并集，
+   `class / layer / confidence / hypothesis / recommendation / issue` 取第一个非空值；
+   `risks` 并集后截 8 条。
+3. `tools/render_public_report.py`：Failure analysis、Failed case summary、
+   Common root-cause groups 三节已加，`### Next actions` 追加逐组 recommendation，
+   `### Defects and fixes` 追加 `- Related issue: **N**`，Quality gates 加
+   Failure attribution 行（只评归因完整度，不参与 GO/NO-GO 判定），
+   reconciliation 在任一套件给出 `source_failed` 时把 `Case names` 列换成
+   `Source failures`、delta 改为 reported − source。summary 表头是
+   `Case | Suite | Status | Key error | Root group`：case 自带 `suite` 就用它，
+   否则回落到该条所属的 suite id；case 引用了未在 `failure_groups` 里声明的
+   group id 时，引用会被丢掉并按"未归因"计入门禁。
+4. 脱敏：`error`、`hypothesis`、`recommendation`、`risks` 走 E 节的白名单，先截断
+   再校验；不合格的值一律丢弃（单元格显示 `-`），不做转义、不半脱敏发布。
 
 ## D. 交付顺序
 
@@ -129,12 +140,20 @@ case 留空 `group`，链路侧计入"未分类"并把归因门禁判为 FAIL。
   一节）：schema 放通 `performance`、两个新 count 与 `suites_expected`，renderer
   增 LTP 每套件表与两张性能表并在 `tools/aggregate_runs.py` 合并多 run 的
   `performance`，接收端 `validate_report.py` 放通带单位的表头；probe 通道复测通过
-- 链路侧（待 C.1 落盘后开工）：C.2 列出的四处配套
+- 链路侧（已完成，见 `docs/public-report.md` 的 Root-cause attribution 一节）：
+  C.2 列出的四处配套；测试侧一旦落盘即可直接出图，无需链路侧再改
 
-## E. 一条约束提醒
+## E. 白名单口径（链路侧已定稿）
 
-公开报告目前禁止出现原始错误文本、路径、IP、commit、digest
-（`FORBIDDEN` 规则在 `tools/render_public_report.py`）。legacy 的 `Key error` 列和
-root-cause 分组描述与此冲突——若测试侧希望保留，需要单独定一个白名单形态（建议：
-≤80 字符、只允许 `[A-Za-z0-9 .,:()_/-]`、由测试侧在写入前完成脱敏）。该决策在测试侧，
-定稿后链路侧再放通校验。
+公开报告禁止出现原始错误文本、路径、IP、commit、digest（`FORBIDDEN` 规则在
+`tools/render_public_report.py`）。legacy 的 `Key error` 列和 root-cause 分组描述要
+保留，因此单独定了一个更严的证据白名单，测试侧写盘前按它自查即可：
+
+- 长度：`error`、`hypothesis`、`recommendation` ≤80 字符，`risks` 每条 ≤160 字符；
+  超出部分链路侧会截断，截出来像半句话，所以请测试侧自己写好再落盘。
+- 字符集：只允许 `[A-Za-z0-9 .,:()_/-]`。等号、`#`、引号、方括号、反引号、中文、
+  百分号都会被整条丢弃——`errno=5` 请写成 `errno 5`，`#1701` 请写成 `1701`。
+- 内容：绝对路径、`~/`、UNC、URL、IPv4、`sha256:`、7 位以上的十六进制串（疑似
+  commit）一律丢弃。
+- 结论：一条写不好的文本不会让报告失败，它只会变成 `-`。宁可留空，也不要指望链路侧
+  帮你脱敏。

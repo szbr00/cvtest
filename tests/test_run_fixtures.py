@@ -95,6 +95,72 @@ class FixtureSchemaTest(unittest.TestCase):
                 jsonschema.validate(bad, schema)
 
 
+class AttributionEvidenceTest(unittest.TestCase):
+    GOOD = {
+        "counts": {"source_failed": 1},
+        "failed_cases": [{
+            "case": "gf01", "suite": "fs-jfs", "status": "FAILED",
+            "error": "read fail at offset, errno 5", "group": "g-ltp-eio",
+        }],
+        "failure_groups": [{
+            "id": "g-ltp-eio", "class": "pre_existing_failure", "layer": "product",
+            "confidence": "high",
+            "hypothesis": "Worker flush regression returns EIO on writes",
+            "recommendation": "Re-test fs-jfs after the flush fix",
+            "issue": "1701", "cases": ["gf01"],
+        }],
+        "risks": ["Report only regressions still need a human decision"],
+    }
+
+    def document(self):
+        data = fixture("run-v3-known-failures.json")
+        good = json.loads(json.dumps(self.GOOD))
+        data["suites"][0]["counts"].update(good["counts"])
+        data["suites"][0]["failed_cases"] = good["failed_cases"]
+        data["failure_groups"] = good["failure_groups"]
+        data["risks"] = good["risks"]
+        return data
+
+    @unittest.skipUnless(jsonschema, "jsonschema is not installed")
+    def test_attribution_evidence_is_accepted(self):
+        jsonschema.validate(self.document(), run_schema())
+
+    @unittest.skipUnless(jsonschema, "jsonschema is not installed")
+    def test_attribution_evidence_rejects_leaky_shapes(self):
+        schema = run_schema()
+        for label, change in (
+            ("group id without the g- prefix",
+             lambda run: run["failure_groups"][0].update(id="ltp-eio")),
+            ("issue written as a URL",
+             lambda run: run["failure_groups"][0].update(issue="https://gh.invalid/1701")),
+            ("an unlisted group field",
+             lambda run: run["failure_groups"][0].update(profiles=["ltp"])),
+            ("an unknown failure class",
+             lambda run: run["failure_groups"][0].update({"class": "flake"})),
+            ("a case name that is a path",
+             lambda run: run["suites"][0]["failed_cases"][0].update(case="/data/gf01")),
+            ("a lowercase case status",
+             lambda run: run["suites"][0]["failed_cases"][0].update(status="failed")),
+            ("a raw log line on a case",
+             lambda run: run["suites"][0]["failed_cases"][0].update(stdout="TFAIL")),
+            ("a negative source count",
+             lambda run: run["suites"][0]["counts"].update(source_failed=-1)),
+            ("an oversized risk sentence",
+             lambda run: run["risks"].append("x" * 161)),
+            ("risks as a bare string",
+             lambda run: run.update(risks="one string")),
+        ):
+            bad = self.document()
+            change(bad)
+            with self.subTest(case=label):
+                with self.assertRaises(jsonschema.ValidationError):
+                    jsonschema.validate(bad, schema)
+
+    def test_attribution_evidence_never_changes_the_lane_exit_code(self):
+        data = self.document()
+        self.assertEqual(lane_common.result_exit_code(data), 0)
+
+
 class FixtureVerdictTest(unittest.TestCase):
     def test_legacy_failed_run_is_red(self):
         data = fixture("run-legacy-v2.json")

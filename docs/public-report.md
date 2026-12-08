@@ -98,6 +98,8 @@ Allowed:
 - LTP case counts and return code
 - benchmark values, units, baseline values, percentage deltas and row status
 - failure **case names** after a strict character filter
+- short root-cause sentences (key error, root cause, recommendation, risk) after
+  the stricter evidence filter described below
 - deploy phase name, status and duration
 - `failure_attribution.phase` and `reason` enum values
 - cleanup process and mount counts
@@ -107,7 +109,7 @@ Forbidden:
 - `run_id`, commit, image digest, `package_version`, hostname, OS, kernel, user
 - absolute paths, artifact paths, log paths, run directories
 - timestamps other than the date-only front matter value
-- URLs, IP addresses, secrets, raw error messages
+- URLs, IP addresses, secrets, raw error messages that fail the evidence filter
 - CJK text, backticks, body H1, raw HTML, tables with mismatched columns
 
 The generator enforces these rules and refuses to write an invalid report. The
@@ -145,6 +147,44 @@ Both ends keep an explicit allow list for the unit headers — `Speed GiB/s` and
 stay banned everywhere, and the receiving `scripts/validate_report.py` re-checks
 the same rule. Any other header with a slash, a parenthesis, a backtick or a link
 is rejected on both sides.
+
+## Root-cause attribution
+
+The attribution blocks are the last piece of full-chain parity, and every one of
+them is driven by evidence the lane writes. With none of it present the report is
+byte-for-byte what it was before: no new headings, no extra gate row, and the
+reconciliation table keeps its `Case names` column.
+
+What the lane may add to `run.json`:
+
+- `failure_groups[]`: `id` (must start with `g-`), `class`, `layer`, `confidence`,
+  `hypothesis`, `recommendation`, `issue` (a bare number such as `1701`, never a
+  URL) and `cases[]`.
+- `suites[].failed_cases[]`: `case`, optional `suite`, `status`, `error`, `group`.
+- `suites[].counts.source_failed`: the log-side failure count, kept apart from the
+  harness-reported `failed`.
+- `risks[]`: up to eight sentences for the Follow-up section.
+
+With that evidence the report renders `### Failure analysis` (one `#### <group id>`
+block per group: class, failure layer, confidence, root cause, recommendation,
+issue), `### Failed case summary` (`Case | Suite | Status | Key error | Root
+group`), `### Common root-cause groups`, one bullet per group recommendation under
+`### Next actions`, `- Related issue: **<n>**` under `### Defects and fixes`, the
+`risks[]` bullets, and a `Failure attribution` row in Quality gates. That row
+reports attribution quality only; it never turns a GO into a NO-GO. A case that
+names a group no `failure_groups` entry declares loses the reference: it reads as
+unattributed and the gate row goes FAIL.
+
+Free text is the only place the public report quotes the lane, so it passes a
+stricter filter than the rest of the document — 80 characters for a key error or a
+group sentence, 160 for a risk, the character whitelist `[A-Za-z0-9 .,:()_/-]`, and
+no absolute or home path, URL, IPv4 address, `sha256:` prefix or 7+ character hex
+blob that could be a commit. Text that fails is dropped and the cell prints `-`;
+nothing is escaped or published half redacted.
+
+When any suite reports `source_failed`, the reconciliation table swaps its
+`Case names` column for the legacy `Source failures` column and the delta becomes
+reported minus source.
 
 ## Local checks
 
