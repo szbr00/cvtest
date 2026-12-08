@@ -379,6 +379,49 @@ class ManifestTest(unittest.TestCase):
         self.assertIn("CARGO_PROFILE_TEST_DEBUG=line-tables-only", joined)
         self.assertIn("CARGO_INCREMENTAL=0", joined)
 
+    def test_kernel_config_mount_needs_the_release_config(self):
+        with mock.patch.object(main_lane.os.path, "isfile", return_value=True):
+            self.assertEqual(main_lane.kernel_config_mount(), "/boot")
+        with mock.patch.object(main_lane.os.path, "isfile", return_value=False):
+            self.assertIsNone(main_lane.kernel_config_mount())
+
+    def test_container_command_mounts_boot_config_when_present(self):
+        cfg = dict(
+            self.cfg,
+            repo="/src",
+            cvtest="/checkout",
+            lane_timeout=60,
+            suite_budget=900,
+        )
+        args = (
+            cfg, "/runs/20261207_000000-p1-main", "a" * 40, "main-deadbee",
+            "lane-name", "/lane", "ltp:syscalls-jfs",
+        )
+        with mock.patch.object(main_lane, "kernel_config_mount", return_value="/boot"):
+            joined = " ".join(main_lane.container_command(*args))
+        self.assertIn("/boot:/boot:ro", joined)
+        with mock.patch.object(main_lane, "kernel_config_mount", return_value=None):
+            joined = " ".join(main_lane.container_command(*args))
+        self.assertNotIn("/boot:/boot:ro", joined)
+
+    def test_container_command_mounts_host_cgroups_when_present(self):
+        cfg = dict(
+            self.cfg,
+            repo="/src",
+            cvtest="/checkout",
+            lane_timeout=60,
+            suite_budget=900,
+        )
+        args = (
+            cfg, "/runs/20261207_000000-p1-main", "a" * 40, "main-deadbee",
+            "lane-name", "/lane", "ltp:syscalls-jfs",
+        )
+        with mock.patch.object(main_lane, "kernel_config_mount", return_value=None), \
+                mock.patch.object(main_lane, "cgroup_mount", return_value="/sys/fs/cgroup"):
+            joined = " ".join(main_lane.container_command(*args))
+        self.assertIn("--cgroupns host", joined)
+        self.assertIn("/sys/fs/cgroup:/sys/fs/cgroup:rw", joined)
+
     def test_container_command_uses_host_cache_dirs(self):
         cfg = dict(
             self.cfg,
@@ -626,6 +669,12 @@ class ContainerScriptTest(unittest.TestCase):
         self.assertIn('"$RUNS_DIR/$RUN_ID/suites/nextest_', script)
         self.assertIn('--run-json "$RUNS_DIR/$RUN_ID/run.json"', script)
         self.assertNotIn('mv -t "$RUNS_DIR"', script)
+
+    def test_provides_loop_devices_and_iproute_to_ltp(self):
+        script = self._script()
+        self.assertIn("/dev/loop-control", script)
+        self.assertIn("mknod", script)
+        self.assertIn("install iproute", script)
 
     def test_runs_nextest_and_merges_into_run_json(self):
         script = self._script()

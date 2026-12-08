@@ -20,7 +20,19 @@ FORBIDDEN = (
 )
 STAT_RE = re.compile(r"tag=([^\s]+).*?stat=(\d+)")
 TAG_RE = re.compile(r"^tag=(\S+)")
-SKIP_STAT = 32
+# LTP exit status is a bit set: TFAIL 1, TBROK 2, TWARN 4, TCONF 32 test
+# bodies OR their warnings in, so 36 is a TCONF with a warning, not a failure.
+FAIL_BITS = 1 | 2
+SKIP_BIT = 32
+# tst_kconfig TBROKs when it can read neither /proc/config.gz nor
+# /boot/config-$(uname -r). That is a hole in the host, not a result about
+# curvine, so the case counts as a skip the way TCONF does.
+KCONFIG_MISSING = (
+    "Couldn't locate kernel config",
+    "Cannot parse kernel .config",
+)
+# runltp reports a test binary the image does not ship as a failed stat.
+MISSING_BINARY_RE = re.compile(r"execvp of '([^']+)'")
 OUTPUT_START = "<<<test_output>>>"
 OUTPUT_END = "<<<test_end>>>"
 TEST_START = "<<<test_start>>>"
@@ -139,11 +151,14 @@ def ltp_exclusions(cvtest_root):
 def parse_ltp_cases(log_path, return_code, fallback):
     """Parse runltp's log into {tag: (status, detail)}.
 
-    runltp writes the test's own exit code into stat; 0 passes, 32 (TCONF) is
-    a skip, everything else fails. Only the last startup= block counts so a
-    repeated tag keeps its latest result. The detail is the test's own output
-    block when the log carries one: the summary line only holds counters, and
-    the reason for a failure is printed inside the block.
+    runltp writes the test's own exit status into stat: the TFAIL and TBROK
+    bits fail, TCONF (alone or with a warning) skips, and a warning alone
+    passes. A TBROK from tst_kconfig that could not read the kernel config and
+    an execvp of a binary the image does not ship are skips too. Only the last
+    startup= block counts so a repeated tag keeps its latest result. The
+    detail is the test's own output block when the log carries one: the
+    summary line only holds counters, and the reason for a failure is printed
+    inside the block.
     """
     cases = {}
     try:
@@ -169,13 +184,18 @@ def parse_ltp_cases(log_path, return_code, fallback):
         match = STAT_RE.search(line)
         if match:
             stat = int(match.group(2))
-            if stat == 0:
-                status = "PASSED"
-            elif stat == SKIP_STAT:
+            detail = "\n".join(output).strip() or text
+            if stat & FAIL_BITS:
+                if any(marker in detail for marker in KCONFIG_MISSING):
+                    status = "SKIPPED"
+                else:
+                    status = "FAILED"
+            elif stat & SKIP_BIT:
                 status = "SKIPPED"
             else:
-                status = "FAILED"
-            cases[match.group(1)] = (status, "\n".join(output).strip() or text)
+                # 0, or TWARN only: LTP counts a warning as a pass.
+                status = "PASSED"
+            cases[match.group(1)] = (status, detail)
             output = []
             continue
         tag_match = TAG_RE.match(line)
@@ -185,6 +205,12 @@ def parse_ltp_cases(log_path, return_code, fallback):
         if tag is None or LTP_HEADER_RE.match(text):
             continue
         output.append(text)
+    # An image without the test binary fails at execvp; that is a gap in the
+    # image, not a result, so it skips like a TCONF.
+    for name in MISSING_BINARY_RE.findall("\n".join(lines)):
+        status, detail = cases.get(name, ("FAILED", ""))
+        if status == "FAILED":
+            cases[name] = ("SKIPPED", detail or "test binary missing from the image")
     if not cases:
         cases[fallback] = ("PASSED" if return_code == 0 else "FAILED", "no test cases in log")
     return cases

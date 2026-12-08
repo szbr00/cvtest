@@ -398,6 +398,25 @@ def make_run_root(runs_dir, instance):
     return path
 
 
+def kernel_config_mount():
+    """Host /boot when it carries config-<release>, else None.
+
+    tst_kconfig reads /proc/config.gz and then /boot/config-$(uname -r).
+    Containers share the host kernel, so a read-only /boot mount lets the
+    config-gated LTP cases run instead of TBROK.
+    """
+    if os.path.isfile(os.path.join("/boot", "config-" + platform.release())):
+        return "/boot"
+    return None
+
+
+def cgroup_mount():
+    """Host cgroup tree for the LTP cases that create their own cgroups."""
+    if os.path.isdir("/sys/fs/cgroup"):
+        return "/sys/fs/cgroup"
+    return None
+
+
 def container_command(cfg, run_root, head, version, name, lanes_dir, suite):
     run_perf = perf_enabled(cfg)
     # suite_budget already folded the nextest and perf reservations in.
@@ -434,6 +453,14 @@ def container_command(cfg, run_root, head, version, name, lanes_dir, suite):
         "-v",
         "%s:/runs" % run_root,
     ]
+    boot = kernel_config_mount()
+    if boot:
+        cmd.extend(["-v", "%s:/boot:ro" % boot])
+    # LTP's mmap22 and madvise06 create their own cgroups; the default
+    # container mount is read-only, so share the host tree when there is one.
+    cgroup = cgroup_mount()
+    if cgroup:
+        cmd.extend(["--cgroupns", "host", "-v", "%s:/sys/fs/cgroup:rw" % cgroup])
     # A host directory keeps caches reusable from actions/cache; the named
     # volume path is for long-lived hosts where docker seeds it from the image.
     if cfg["cargo_registry_dir"]:

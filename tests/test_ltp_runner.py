@@ -40,18 +40,21 @@ class ParseTest(unittest.TestCase):
             log.write_text(text, encoding="utf-8")
             return ltp._parse_log(log, return_code)
 
-    def test_tconf_is_skipped_and_tbrok_is_failed(self):
+    def test_status_bits_map_to_pass_skip_and_fail(self):
         cases = self.parse(
             "startup='now'\n"
             "tag=a stime=1 stat=0 core=no\n"
             "tag=b stime=1 stat=32 core=no\n"
             "tag=c stime=1 stat=2 core=no\n"
             "tag=d stime=1 stat=4 core=no\n"
+            "tag=e stime=1 stat=36 core=no\n"
         )
         self.assertEqual(cases["a"][0], "PASSED")
         self.assertEqual(cases["b"][0], "SKIPPED")
         self.assertEqual(cases["c"][0], "FAILED")
-        self.assertEqual(cases["d"][0], "FAILED")
+        # TWARN alone passes; TCONF with TWARN still skips.
+        self.assertEqual(cases["d"][0], "PASSED")
+        self.assertEqual(cases["e"][0], "SKIPPED")
 
     def test_last_run_wins(self):
         cases = self.parse(

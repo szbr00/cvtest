@@ -8,6 +8,25 @@ set -Eeuo pipefail
 cd /workspace
 git config --global --add safe.directory /workspace
 
+# LTP's syscalls suite probes interfaces the image cannot ship: the kernel
+# config for tst_kconfig, loop devices for ioctl_loop*, and iproute2 for the
+# net scripts. Supply them here so an environment gap does not read as a
+# product failure. Every step is best effort; the suite still gets the
+# evidence either way.
+if [[ ! -e /proc/config.gz && ! -f "/boot/config-$(uname -r)" ]]; then
+  echo "lane: no kernel config visible; tst_kconfig cases will skip" >&2
+fi
+[[ -e /dev/loop-control ]] || mknod /dev/loop-control c 10 237 2>/dev/null || true
+for minor in 0 1 2 3 4 5 6 7; do
+  [[ -e "/dev/loop$minor" ]] || mknod "/dev/loop$minor" b 7 "$minor" 2>/dev/null || true
+done
+if ! command -v ip >/dev/null 2>&1; then
+  dnf -y -q install iproute >/dev/null 2>&1 \
+    || microdnf -y install iproute >/dev/null 2>&1 \
+    || yum -y -q install iproute >/dev/null 2>&1 \
+    || echo "lane: iproute2 unavailable; net tests will fail on setup" >&2
+fi
+
 work="$RUNS_DIR/work"
 build_version="/workspace/build/dist/build-version"
 mkdir -p "$work"

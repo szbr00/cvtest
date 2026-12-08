@@ -110,6 +110,41 @@ class LtpParseTest(unittest.TestCase):
         )
         self.assertEqual(cases["growfiles01"][0], "SKIPPED")
 
+    def test_kconfig_tbork_is_a_skip_not_a_failure(self):
+        cases = self.parse(
+            "startup='now'\n<<<test_start>>>\ntag=acct01 stime=1\n"
+            "<<<test_output>>>\n"
+            "tst_kconfig.c:71: TINFO: Couldn't locate kernel config!\n"
+            "tst_kconfig.c:207: TBROK: Cannot parse kernel .config\n"
+            "tag=acct01 stime=1 dur=0 exit=exited stat=2 core=no cu=0 cs=0\n"
+            "<<<test_end>>>\n"
+        )
+        self.assertEqual(cases["acct01"][0], "SKIPPED")
+        self.assertIn("kernel .config", cases["acct01"][1])
+
+    def test_tconf_with_warning_is_a_skip_and_warning_alone_passes(self):
+        cases = self.parse(
+            "startup='now'\n"
+            "tag=tconf_warn stat=36 core=no\n"
+            "tag=warn_only stat=4 core=no\n"
+            "tag=brok stat=2 core=no\n"
+        )
+        self.assertEqual(cases["tconf_warn"][0], "SKIPPED")
+        self.assertEqual(cases["warn_only"][0], "PASSED")
+        self.assertEqual(cases["brok"][0], "FAILED")
+
+    def test_missing_test_binary_is_a_skip(self):
+        cases = self.parse(
+            "startup='now'\n<<<test_start>>>\ntag=listmount04 stime=1\n"
+            "<<<test_output>>>\n"
+            "tag=listmount04 stime=1 dur=0 exit=exited stat=2 core=no cu=0 cs=0\n"
+            "<<<execution_status>>>\n"
+            "initiation_status=\"pan: execvp of 'listmount04' (tag listmount04) "
+            "failed.  errno:2  No such file or directory\"\n"
+            "<<<test_end>>>\n"
+        )
+        self.assertEqual(cases["listmount04"][0], "SKIPPED")
+
 
 class KeyErrorTest(unittest.TestCase):
     def test_ltp_reason_is_kept(self):
