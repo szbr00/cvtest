@@ -140,9 +140,11 @@ come from `config/full-chain-perf-baseline.json` (override with `--baseline`):
   prints them and leaves the verdict alone; `blocking` turns a failed row into a
   NO-GO. With no frozen baseline every row reads `unknown`.
 
-Both ends allow a slash in exactly two table headers, `Speed GiB/s` and
-`Baseline Speed GiB/s`, because that is where the unit lives. Any other header
-with a slash, a parenthesis, a backtick or a link is still rejected.
+Both ends keep an explicit allow list for the unit headers — `Speed GiB/s` and
+`Baseline Speed GiB/s` are the only names allowed to carry a slash, parentheses
+stay banned everywhere, and the receiving `scripts/validate_report.py` re-checks
+the same rule. Any other header with a slash, a parenthesis, a backtick or a link
+is rejected on both sides.
 
 ## Local checks
 
