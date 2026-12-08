@@ -96,6 +96,7 @@ Allowed:
 
 - GO / NO-GO, profile or suite names, PASS/FAIL, counts, durations
 - LTP case counts and return code
+- benchmark values, units, baseline values, percentage deltas and row status
 - failure **case names** after a strict character filter
 - deploy phase name, status and duration
 - `failure_attribution.phase` and `reason` enum values
@@ -111,6 +112,37 @@ Forbidden:
 
 The generator enforces these rules and refuses to write an invalid report. The
 receiving workflow validates the payload again before committing.
+
+## LTP detail and performance
+
+When the suite entries carry the optional `counts.real_failed` and
+`counts.report_errors`, the LTP block becomes a per-suite table with the same
+columns the historical full-chain report used:
+
+`Suite | Status | Passed | Real failed | Skipped | Report errors | Return code`
+
+`real_failed` falls back to `failed` and a missing return code prints `-`. A
+suite that runs under more than one profile gets a `-2`, `-3` suffix so every
+row stays readable. `Suites remaining` only appears when `run.json` carries the
+optional `suites_expected` list; without it the report states what ran and says
+nothing about what did not.
+
+The performance block is optional too. `run.performance` holds this run's
+measurements and nothing else; the baseline, the deltas and the per-row verdict
+come from `config/full-chain-perf-baseline.json` (override with `--baseline`):
+
+- `#### Metadata operations` and `#### FIO read and write` print measured values
+  next to the frozen baseline, the percentage delta and the row status.
+- Row status is `pass`, `degraded` or `fail`, using the same thresholds as
+  `lanes/profiles/perf_runner.py`: throughput at most `-10%` is degraded, at most
+  `-20%` fails, and P99 15% or 50% worse than the baseline does the same.
+- `gate_mode` decides whether the numbers matter for the release. `report_only`
+  prints them and leaves the verdict alone; `blocking` turns a failed row into a
+  NO-GO. With no frozen baseline every row reads `unknown`.
+
+Both ends allow a slash in exactly two table headers, `Speed GiB/s` and
+`Baseline Speed GiB/s`, because that is where the unit lives. Any other header
+with a slash, a parenthesis, a backtick or a link is still rejected.
 
 ## Local checks
 

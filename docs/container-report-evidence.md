@@ -6,7 +6,10 @@ suite 记录 + `suites/<tool>_<name>/result.json`。
 
 链路侧已完成的配套：suite id 放通下划线（`schemas/run.schema.json`、
 `lanes/main_lane.py`、`tools/render_public_report.py` 三层统一为小写
-`[a-z0-9._-]`），一晚多 run 的聚合与 Profile summary。
+`[a-z0-9._-]`），一晚多 run 的聚合与 Profile summary，schema 放通
+`performance` / `counts.real_failed` / `counts.report_errors` / `suites_expected`，
+renderer 已能输出 LTP 每套件表与两张性能表（基线差值与单行状态在链路侧计算），
+两端表头校验已放通 `Speed GiB/s` 这类带单位的表头。测试侧只需按下面的形状落盘。
 
 ## A. LTP 每 suite 明细
 
@@ -21,7 +24,7 @@ Return code`，上方另有 `Suites completed / Suites remaining / Stats`。
 | **Real failed** | 缺 | 目前只有 `failed_count`（含被排除用例） | 新增 `counts.real_failed`：`failed_count` 减去命中 `suites/ltp/exclusions/*.txt` 与已知基线的用例数 |
 | **Report errors** | 缺 | 无 | 新增 `counts.report_errors`：日志与 result 不一致的用例条数（legacy 的 report-consistency errors） |
 | Return code | 有 | `result.json.return_code` | 无（链路侧从 result.json 读，不必写进 run.json） |
-| Suites remaining | 缺 | 无 | **推荐**：未执行的套件也写一条 `suites[]`，`status: "skipped"`、`counts` 全 0——链路侧已能渲染 SKIPPED。若改记计划清单，则需新增 `run.json.suite_plan`，schema 由链路侧扩 |
+| Suites remaining | 缺 | 无 | 二选一，链路侧都已支持：① 未执行的套件也写一条 `suites[]`，`status: "skipped"`、`counts` 全 0；② 在 run.json 顶层写 `suites_expected: ["ltp:fsx", …]`（本轮计划清单）。两者都不给时，报告只写 Suites completed，不臆造 remaining |
 
 ## B. Performance（本轮值 + 基线对比）
 
@@ -31,7 +34,8 @@ Baseline VALUE | VALUE delta | Baseline P99 | P99 delta | Status`）与 FIO
 （VALUE 换成 `SPEED GiB/s`，另加 `IOPS`）。`lanes/profiles/perf_runner.py` 已产出
 行结构，缺的是**落进 run.json** 与**基线口径**。
 
-1. 新增 run.json 顶层 `performance` 块（schema 由链路侧加）：
+1. 新增 run.json 顶层 `performance` 块（schema 已由链路侧放通，见
+   `schemas/run.schema.json`）：
 
 ```json
 "performance": {
@@ -75,11 +79,13 @@ Baseline VALUE | VALUE delta | Baseline P99 | P99 delta | Status`）与 FIO
 
 - 测试侧 P0：`counts.real_failed`、`counts.report_errors`、run.json 顶层
   `performance`
-- 测试侧 P1：未执行套件以 `status: "skipped"` 落盘、`performance.context`
+- 测试侧 P1：未执行套件以 `status: "skipped"` 落盘（或 `suites_expected`）、
+  `performance.context`
 - 测试侧 P2：容器环境基线冻结流程
-- 链路侧（见 `docs/public-report.md` 的 Performance 一节）：schema 放通
-  `performance` 与两个新 count、renderer 增 LTP 每套件表与两张性能表、接收端
-  `validate_report.py` 放通新表头并复测 payload 体积
+- 链路侧（已完成，见 `docs/public-report.md` 的 LTP detail and performance
+  一节）：schema 放通 `performance`、两个新 count 与 `suites_expected`，renderer
+  增 LTP 每套件表与两张性能表并在 `tools/aggregate_runs.py` 合并多 run 的
+  `performance`，接收端 `validate_report.py` 放通带单位的表头；probe 通道复测通过
 
 ## D. 一条约束提醒
 

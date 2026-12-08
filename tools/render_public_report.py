@@ -18,6 +18,9 @@ import re
 import sys
 
 SLUG = "container-lane"
+BASELINE_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "config", "full-chain-perf-baseline.json")
 EVENT_TYPE = "curvine-container-report"
 MAX_BYTES = 50000
 MAX_CASES = 50
@@ -32,6 +35,20 @@ SAFE_WORD_RE = re.compile(r"^[a-z][a-z_]{0,63}$")
 DEPLOY_PHASES = ("preflight", "build", "artifact", "deploy", "readiness", "suite", "tests", "teardown")
 DEPLOY_STATUS = {"passed": "PASS", "failed": "FAIL", "skipped": "SKIPPED"}
 SUITE_STATUS = {"passed": "PASS", "failed": "FAIL", "skipped": "SKIPPED"}
+
+# Performance thresholds match lanes/profiles/perf_runner.py so both ends of the
+# chain mark the same row yellow or red.
+PERF_FAIL_VALUE = -20.0
+PERF_DEGRADED_VALUE = -10.0
+PERF_FAIL_P99 = 50.0
+PERF_DEGRADED_P99 = 15.0
+PERF_ITEM_RE = re.compile(r"^[A-Z][A-Za-z0-9 .-]{1,63}$")
+PERF_UNITS = {"ops/s": "ops/s"}
+PERF_GATE_MODES = ("report_only", "blocking")
+PERF_STATUS = {"passed": "PASS", "degraded": "DEGRADED", "failed": "FAIL",
+               "not_run": "NOT_RECORDED"}
+# The only headers allowed to carry a unit slash, mirroring the old report.
+PERF_SLASH_HEADERS = {"Speed GiB/s", "Baseline Speed GiB/s"}
 
 CJK_RE = re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
 H1_RE = re.compile(r"^# ", re.M)
@@ -109,6 +126,14 @@ def _int(value, default=0):
     return max(value, 0)
 
 
+def _opt_int(counts, key):
+    """Optional non-negative count, or None when it was not measured."""
+    value = counts.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
 def _duration(ms):
     if not isinstance(ms, (int, float)) or ms < 0:
         return "-"
@@ -136,6 +161,164 @@ def _table(header, rows):
              "| " + " | ".join("---" for _ in header) + " |"]
     for row in rows:
         lines.append("| " + " | ".join(_cell(item) for item in row) + " |")
+    return lines
+
+
+def _num(value, digits=2):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "-"
+    return str(int(value)) if digits == 0 else ("%.*f" % (digits, value))
+
+
+def _pct(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "-"
+    return "%+.1f%%" % value
+
+
+def _delta(value, base):
+    if isinstance(value, bool) or isinstance(base, bool):
+        return None
+    if not isinstance(value, (int, float)) or not isinstance(base, (int, float)) or not base:
+        return None
+    return (float(value) / float(base) - 1.0) * 100.0
+
+
+def load_baseline(path=None):
+    data = _read_json(path or BASELINE_PATH)
+    return data if isinstance(data, dict) else {}
+
+
+def _baseline_index(baseline, table):
+    rows = {}
+    for item in baseline.get(table) or []:
+        if isinstance(item, dict) and isinstance(item.get("item"), str):
+            rows[item["item"]] = item
+    return rows
+
+
+def _perf_status(value, p99, base):
+    """Row verdict in the legacy vocabulary: pass, degraded, fail, unknown."""
+    if not base:
+        return "unknown"
+    throughput = _delta(value, base.get("value") or base.get("speed_gib_s"))
+    if throughput is None:
+        return "unknown"
+    if throughput <= PERF_FAIL_VALUE:
+        status = "fail"
+    elif throughput <= PERF_DEGRADED_VALUE:
+        status = "degraded"
+    else:
+        status = "pass"
+    p99_shift = _delta(p99, base.get("p99_ms"))
+    if p99_shift is None:
+        return status
+    if p99_shift >= PERF_FAIL_P99:
+        return "fail"
+    if p99_shift >= PERF_DEGRADED_P99 and status == "pass":
+        return "degraded"
+    return status
+
+
+def _perf_rows(perf, baseline, table):
+    """Rows for one performance table, with baseline columns computed here."""
+    speed = table == "fio"
+    indexed = _baseline_index(baseline, table)
+    header = (["Item", "Speed GiB/s", "IOPS", "Avg cost", "P50 ms", "P95 ms",
+               "P99 ms", "Max ms", "Samples", "Errors", "Baseline Speed GiB/s",
+               "Speed delta", "Baseline P99 ms", "P99 delta", "Status"]
+              if speed else
+              ["Item", "Value", "Unit", "Avg cost", "P50 ms", "P95 ms", "P99 ms",
+               "Max ms", "Samples", "Errors", "Baseline value", "Value delta",
+               "Baseline P99 ms", "P99 delta", "Status"])
+    rows = []
+    for entry in perf.get(table) or []:
+        if not isinstance(entry, dict):
+            continue
+        item = entry.get("item")
+        if not isinstance(item, str) or not PERF_ITEM_RE.match(item):
+            continue
+        measured = entry.get("speed_gib_s") if speed else entry.get("value")
+        unit = "GiB/s" if speed else PERF_UNITS.get(entry.get("value_unit"), "")
+        base = indexed.get(item) or {}
+        base_measured = base.get("speed_gib_s") if speed else base.get("value")
+        throughput_delta = _delta(measured, base_measured)
+        p99 = entry.get("p99_ms")
+        rows.append([
+            item,
+            _num(measured),
+            _num(entry.get("iops")) if speed else (unit or "-"),
+            _num(entry.get("avg_cost_ms")) + ("" if entry.get("avg_cost_ms") is None else " ms"),
+            _num(entry.get("p50_ms")),
+            _num(entry.get("p95_ms")),
+            _num(p99),
+            _num(entry.get("max_ms")),
+            _num(entry.get("samples"), 0),
+            _num(entry.get("errors"), 0),
+            _num(base_measured),
+            _pct(throughput_delta),
+            _num(base.get("p99_ms")),
+            _pct(_delta(p99, base.get("p99_ms"))),
+            _perf_status(measured, p99, base),
+        ])
+    return header, rows
+
+
+def _perf_verdicts(perf, baseline):
+    """Row verdicts across both tables: (rows below threshold, degraded rows)."""
+    failed = degraded = 0
+    for table in ("metadata", "fio"):
+        for row in _perf_rows(perf, baseline, table)[1]:
+            if row[-1] == "fail":
+                failed += 1
+            elif row[-1] == "degraded":
+                degraded += 1
+    return failed, degraded
+
+
+def _perf_row_count(perf):
+    return sum(len(_perf_rows(perf, {}, table)[1]) for table in ("metadata", "fio"))
+
+
+def _performance_section(perf, baseline):
+    gate_mode = perf.get("gate_mode") if perf.get("gate_mode") in PERF_GATE_MODES else "report_only"
+    lines = [
+        "### Performance", "",
+        "> [!NOTE]",
+        "> Gate policy: **%s** for the container lane result. Rows are marked for "
+        "human follow-up." % ("report only, non-blocking" if gate_mode == "report_only"
+                              else "blocking, a failed row is a NO-GO"),
+        "",
+        "- Status: **%s**" % PERF_STATUS.get(perf.get("status"), "NOT_RECORDED"),
+        "- Gate mode: **%s**" % gate_mode,
+    ]
+    context = perf.get("context") if isinstance(perf.get("context"), dict) else {}
+    conditions = []
+    for key in ("threads", "small_file_count", "duration_seconds"):
+        value = context.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            conditions.append("%s **%d**" % (key.replace("_", " "), value))
+    for key in ("mount", "fs_type"):
+        value = context.get(key)
+        if isinstance(value, str) and SAFE_TOOL_RE.match(value):
+            conditions.append("%s **%s**" % (key.replace("_", " "), value))
+    if conditions:
+        lines.append("- Conditions: %s" % ", ".join(conditions))
+    collected = baseline.get("collected_at")
+    if isinstance(collected, str) and DATE_RE.match(collected):
+        lines.append("- Baseline: frozen **%s**; compare only when conditions match."
+                     % collected)
+    else:
+        lines.append("- Baseline: none frozen yet; rows carry no verdict.")
+    for table in ("metadata", "fio"):
+        header, rows = _perf_rows(perf, baseline, table)
+        if not rows:
+            continue
+        lines += ["", "#### %s" % ("FIO read and write" if table == "fio"
+                                   else "Metadata operations"), ""]
+        lines += _table(header, rows)
+    if lines[-1]:
+        lines.append("")
     return lines
 
 
@@ -206,6 +389,8 @@ def _suite_details(run, run_dir):
             "total": _int(counts.get("total")),
             "passed": _int(counts.get("passed")),
             "failed": _int(counts.get("failed")),
+            "real_failed": _opt_int(counts, "real_failed"),
+            "report_errors": _opt_int(counts, "report_errors"),
             "skipped": _int(counts.get("skipped")),
             "duration_ms": entry.get("duration_ms"),
             "known": known,
@@ -276,10 +461,11 @@ def _case_section(title, cases, count=None, missing=None):
     return lines
 
 
-def render(run, run_dir, profiles=None):
+def render(run, run_dir, profiles=None, baseline=None):
     date = report_date(run.get("started_at"))
     if not date:
         raise ValueError("run.json has no parseable started_at")
+    baseline = baseline if isinstance(baseline, dict) else {}
     details = _suite_details(run, run_dir)
     verdict, new_total, known_total = compute_verdict(run, details)
     go = verdict == "GO"
@@ -289,6 +475,10 @@ def render(run, run_dir, profiles=None):
     mounts_left = _int(cleanup.get("mounts_left"))
     attribution = run.get("failure_attribution")
     attribution = attribution if isinstance(attribution, dict) else {}
+    perf = run.get("performance")
+    perf = perf if isinstance(perf, dict) else None
+    perf_blocking = bool(perf) and perf.get("gate_mode") == "blocking"
+    perf_failed, perf_degraded = _perf_verdicts(perf, baseline) if perf else (0, 0)
 
     suite_total = len(details)
     suite_passed = sum(1 for item in details if item["status"] == "PASS")
@@ -301,6 +491,11 @@ def render(run, run_dir, profiles=None):
         # A profile that never reached passed or known_failures is a night-level
         # regression even when its suites report no new case names.
         verdict, go = "NO-GO", False
+    perf_blocked = False
+    if perf_blocking and perf_failed and go:
+        # Only a blocking gate lets a slow row change the release decision; in
+        # report_only mode the numbers are printed and nothing more.
+        verdict, go, perf_blocked = "NO-GO", False, True
 
     if profiles:
         headline = ("Container lane **%s**; ran **%d** profiles, **%d** passed, "
@@ -316,6 +511,10 @@ def render(run, run_dir, profiles=None):
         headline = "Container lane **FAILED** during the build; deploy and suites did not run."
     elif status in ("deploy_failed", "aborted"):
         headline = "Container lane **FAILED** before the suites completed."
+    elif perf_blocked:
+        headline = ("Container lane **FAILED**; the suites ran clean but **%d** measured "
+                    "%s fell below the frozen baseline."
+                    % (perf_failed, _plural(perf_failed, "row")))
     else:
         headline = ("Container lane **FAILED**; **%d** new %s %s detected."
                     % (new_total, _plural(new_total, "failure"),
@@ -357,6 +556,15 @@ def render(run, run_dir, profiles=None):
                   "%d processes / %d mounts" % (processes_left, mounts_left),
                   cleanup_ok),
     ]
+    if perf:
+        measured = _perf_row_count(perf)
+        quality_rows.append(_gate_row(
+            "Performance",
+            "Every measured row stays within the frozen baseline" if perf_blocking
+            else "Report only; the numbers never block a release",
+            "%d measured %s; %d degraded, %d below the baseline threshold"
+            % (measured, _plural(measured, "row"), perf_degraded, perf_failed),
+            not (perf_blocking and perf_failed)))
 
     if profiles and go:
         conclusion = ("All **%d** profiles ran without new regressions; **%d** known %s "
@@ -381,9 +589,16 @@ def render(run, run_dir, profiles=None):
         phase = phase if phase in DEPLOY_PHASES else "unknown"
         conclusion = ("The lane failed in the **%s** phase. Review the failed phase "
                       "before the next release decision." % phase)
+    elif perf_blocked:
+        conclusion = ("The suites ran clean, but **%d** measured %s fell below the frozen "
+                      "baseline. Review the benchmark before the next release decision."
+                      % (perf_failed, _plural(perf_failed, "row")))
     else:
         conclusion = ("The container lane did not pass. Review the failed suites and "
                       "new failures before the next release decision.")
+        if perf_blocking and perf_failed:
+            conclusion += " **%d** measured %s fell below the baseline threshold." % (
+                perf_failed, _plural(perf_failed, "row"))
 
     lines = [
         "---",
@@ -441,17 +656,59 @@ def render(run, run_dir, profiles=None):
     else:
         lines += ["### Suite summary", "", "No suites ran.", ""]
 
-    ltp = next((item for item in details if item["tool"] == "ltp"), None)
-    if ltp:
-        lines += [
+    ltp_items = [item for item in details if item["tool"] == "ltp"]
+    if ltp_items:
+        statuses = {item["status"] for item in ltp_items}
+        overall = ("FAIL" if "FAIL" in statuses
+                   else "SKIPPED" if statuses == {"SKIPPED"} else "PASS")
+        passed = sum(item["passed"] for item in ltp_items)
+        real_failed = sum(item["real_failed"]
+                          if item["real_failed"] is not None else item["failed"]
+                          for item in ltp_items)
+        skipped = sum(item["skipped"] for item in ltp_items)
+        report_errors = sum(item["report_errors"] or 0 for item in ltp_items)
+        bullets = [
             "### LTP", "",
-            "- Status: **%s**" % ltp["status"],
-            "- Cases: **%d** passed / **%d** failed / **%d** skipped"
-            % (ltp["passed"], ltp["failed"], ltp["skipped"]),
+            "- Status: **%s**" % overall,
+            "- Suites completed: **%d**" % len(ltp_items),
         ]
-        if ltp["return_code"] is not None:
-            lines.append("- Return code: **%d**" % ltp["return_code"])
+        expected = run.get("suites_expected")
+        if isinstance(expected, list):
+            bullets.append("- Suites remaining: **%d**"
+                           % max(len(expected) - len(ltp_items), 0))
+        bullets.append("- Stats: **%d** passed / **%d** real failed / **%d** skipped / "
+                       "**%d** report-consistency errors"
+                       % (passed, real_failed, skipped, report_errors))
+        lines += bullets + [""]
+        # The same suite can run under several profiles in one night; the table
+        # needs one distinguishable row per run, as the profile table does.
+        seen = {}
+        rows = []
+        for item in ltp_items:
+            label = item["suite"].split(":", 1)[1]
+            seen[label] = seen.get(label, 0) + 1
+            if seen[label] > 1:
+                label = "%s-%d" % (label, seen[label])
+            rows.append([
+                label,
+                item["status"],
+                item["passed"],
+                item["real_failed"] if item["real_failed"] is not None else item["failed"],
+                item["skipped"],
+                item["report_errors"],
+                item["return_code"],
+            ])
+        lines += _table(
+            ["Suite", "Status", "Passed", "Real failed", "Skipped", "Report errors",
+             "Return code"],
+            rows,
+        )
         lines.append("")
+
+    if perf:
+        lines += _performance_section(perf, baseline)
+        if lines[-1]:
+            lines.append("")
 
     deploy = []
     for stage in run.get("deploy") or []:
@@ -638,6 +895,10 @@ def validate_document(text, expected_date=None):
             if len(header) != len(separator):
                 errors.append("table header/separator width mismatch: %s" % line)
             for name in header:
+                # The performance tables carry a unit in a header (Speed GiB/s),
+                # so slashes are allowed for those two names only.
+                if name.strip() in PERF_SLASH_HEADERS:
+                    continue
                 if "/" in name or "(" in name or ")" in name:
                     errors.append("unsupported character in table header: %s" % name)
             row_index = index + 2
@@ -677,6 +938,8 @@ def main(argv=None):
     parser.add_argument("--out", help="write the Markdown report here")
     parser.add_argument("--meta", help="write dispatch metadata JSON here")
     parser.add_argument("--validate", metavar="FILE", help="validate an existing report")
+    parser.add_argument("--baseline", metavar="FILE",
+                        help="performance baseline (default: %s)" % BASELINE_PATH)
     args = parser.parse_args(argv)
 
     if args.validate:
@@ -717,7 +980,7 @@ def main(argv=None):
               file=sys.stderr)
         return 2
     try:
-        text, meta = render(run, root, profiles)
+        text, meta = render(run, root, profiles, load_baseline(args.baseline))
     except ValueError as exc:
         print("cannot render: %s" % exc, file=sys.stderr)
         return 2

@@ -143,6 +143,29 @@ def classified(known, new):
     }
 
 
+PERF_BASELINE = {
+    "schema_version": 1,
+    "collected_at": "2026-10-05",
+    "metadata": [{"item": "Create file", "value": 1000.0, "value_unit": "ops/s",
+                  "p99_ms": 12.0}],
+    "fio": [{"item": "Sequential write 64KB", "speed_gib_s": 1.0, "p99_ms": 20.0}],
+}
+
+
+def performance(value=1000.0, speed=1.0, p99=12.0, gate_mode="report_only",
+                status="passed"):
+    return {
+        "status": status,
+        "gate_mode": gate_mode,
+        "context": {"threads": 16, "duration_seconds": 60, "mount": "curvine",
+                    "fs_type": "fuse"},
+        "metadata": [{"item": "Create file", "value": value, "value_unit": "ops/s",
+                      "p99_ms": p99, "samples": 600, "errors": 0}],
+        "fio": [{"item": "Sequential write 64KB", "speed_gib_s": speed,
+                 "iops": 16000.0, "p99_ms": 20.0, "samples": 30, "errors": 0}],
+    }
+
+
 class RenderTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -429,6 +452,141 @@ class RenderTest(unittest.TestCase):
                          rpr.find_run_json(self.tmp))
 
 
+class PerformanceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.run_dir = None
+        self.run = None
+
+    def build(self, perf=None, suites=None, expected=None):
+        entries = suites or [
+            suite("ltp", "posix-cv-smoke", "passed",
+                  {"total": 53, "passed": 53, "failed": 0, "skipped": 0}, result=LTP_OK),
+        ]
+        self.run_dir, self.run = make_run(self.tmp, suites=entries)
+        if perf is not None:
+            self.run["performance"] = perf
+        if expected is not None:
+            self.run["suites_expected"] = expected
+        write_json(os.path.join(self.run_dir, "run.json"), self.run)
+        return self.run_dir, self.run
+
+    def render(self, baseline=PERF_BASELINE):
+        return rpr.render(self.run, self.run_dir, None, baseline)
+
+    def assert_public(self, text):
+        for needle in ("20261208_012057", HOSTNAME, COMMIT, "b" * 64, IMAGE,
+                       "Rocky Linux", "/data/", "~/"):
+            self.assertNotIn(needle, text)
+        self.assertEqual([], rpr.validate_document(text))
+
+    def test_report_only_numbers_never_change_the_verdict(self):
+        self.build(performance(value=100.0))
+        text, meta = self.render()
+        self.assertEqual("GO", meta["verdict"])
+        self.assertIn("> [!NOTE]", text)
+        self.assertIn("- Gate mode: **report_only**", text)
+        self.assertIn("- Baseline: frozen **2026-10-05**", text)
+        self.assertIn("- Conditions: threads **16**, duration seconds **60**", text)
+        self.assertIn("| Create file | 100.00 | ops/s |", text)
+        self.assertIn("| 1000.00 | -90.0% | 12.00 | +0.0% | fail |", text)
+        self.assertIn("| Performance | Report only; the numbers never block a release | "
+                      "2 measured rows; 0 degraded, 1 below the baseline threshold | PASS |",
+                      text)
+        self.assert_public(text)
+
+    def test_a_blocking_gate_turns_a_slow_row_into_no_go(self):
+        self.build(performance(value=100.0, gate_mode="blocking"))
+        text, meta = self.render()
+        self.assertEqual("NO-GO", meta["verdict"])
+        self.assertIn("> [!CAUTION]", text)
+        self.assertIn("tags: [container-lane, daily, no-go]", text)
+        self.assertIn("| Performance | Every measured row stays within the frozen baseline | "
+                      "2 measured rows; 0 degraded, 1 below the baseline threshold | FAIL |",
+                      text)
+        self.assertIn("**1** measured row fell below the frozen baseline", text)
+        self.assert_public(text)
+
+    def test_a_degraded_row_is_marked_but_stays_passing(self):
+        self.build(performance(value=850.0, gate_mode="blocking"))
+        text, meta = self.render()
+        self.assertEqual("GO", meta["verdict"])
+        self.assertIn("| 850.00 | ops/s |", text)
+        self.assertIn("2 measured rows; 1 degraded, 0 below the baseline threshold", text)
+        self.assert_public(text)
+
+    def test_without_a_frozen_baseline_rows_have_no_verdict(self):
+        self.build(performance(value=100.0))
+        text, meta = self.render(baseline={})
+        self.assertIn("- Baseline: none frozen yet; rows carry no verdict.", text)
+        self.assertIn("| 100.00 | ops/s |", text)
+        self.assertIn("| - | - | - | - | unknown |", text)
+        self.assertEqual("GO", meta["verdict"])
+        self.assert_public(text)
+
+    def test_ltp_detail_table_carries_every_suite(self):
+        self.build(suites=[
+            suite("ltp", "fs_perms_simple", "passed",
+                  {"total": 18, "passed": 18, "failed": 0, "skipped": 0,
+                   "real_failed": 0, "report_errors": 0},
+                  result=dict(LTP_OK, suite="fs_perms_simple", total_count=18)),
+            suite("ltp", "fs-jfs", "failed",
+                  {"total": 29, "passed": 10, "failed": 17, "skipped": 2,
+                   "real_failed": 17, "report_errors": 0},
+                  result=dict(LTP_OK, status="failed", return_code=1, suite="fs-jfs",
+                              passed_count=10, failed_count=17, total_count=29,
+                              test_cases=[{"name": "gf20", "status": "FAILED"}]),
+                  classified=classified(0, 17)),
+        ])
+        text, meta = self.render()
+        self.assertIn("### LTP", text)
+        self.assertIn("| Suite | Status | Passed | Real failed | Skipped | Report errors "
+                      "| Return code |", text)
+        self.assertIn("| fs_perms_simple | PASS | 18 | 0 | 0 | 0 | 0 |", text)
+        self.assertIn("| fs-jfs | FAIL | 10 | 17 | 2 | 0 | 1 |", text)
+        self.assertIn("- Suites completed: **2**", text)
+        self.assertIn("- Status: **FAIL**", text)
+        self.assertEqual("NO-GO", meta["verdict"])
+        self.assert_public(text)
+
+    def test_a_repeated_suite_gets_a_distinct_label(self):
+        one = suite("ltp", "posix-cv-smoke", "passed",
+                    {"total": 53, "passed": 53, "failed": 0, "skipped": 0}, result=LTP_OK)
+        two = suite("ltp", "posix-cv-smoke", "failed",
+                    {"total": 53, "passed": 52, "failed": 1, "skipped": 0},
+                    result=dict(LTP_FAIL, suite="posix-cv-smoke"),
+                    classified=classified(0, 1))
+        self.build(suites=[one, two])
+        text, meta = self.render()
+        self.assertIn("| posix-cv-smoke | PASS | 53 | 0 | 0 |", text)
+        self.assertIn("| posix-cv-smoke-2 | FAIL | 52 | 1 | 0 |", text)
+        self.assert_public(text)
+
+    def test_counts_without_the_ltp_detail_fall_back(self):
+        self.build()
+        text, meta = self.render()
+        self.assertIn("- Suites completed: **1**", text)
+        self.assertIn("| posix-cv-smoke | PASS | 53 | 0 | 0 | - | 0 |", text)
+        self.assertNotIn("- Suites remaining:", text)
+        self.assert_public(text)
+
+    def test_suites_remaining_comes_from_the_expected_list(self):
+        self.build(expected=["ltp:posix-cv-smoke", "ltp:fsx", "ltp:io"])
+        text, meta = self.render()
+        self.assertIn("- Suites completed: **1**", text)
+        self.assertIn("- Suites remaining: **2**", text)
+        self.assert_public(text)
+
+    def test_missing_performance_block_keeps_the_report_unchanged(self):
+        self.build()
+        text, meta = self.render()
+        self.assertNotIn("### Performance", text)
+        self.assertNotIn("| Performance |", text)
+        self.assertEqual("GO", meta["verdict"])
+        self.assert_public(text)
+
+
 class ValidatorTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -445,6 +603,23 @@ class ValidatorTest(unittest.TestCase):
 
     def test_rejects_backtick(self):
         self.assert_rejected(self.text.replace("### Conclusion", "### `Conclusion`"), "backticks")
+
+    def test_allows_the_performance_unit_headers(self):
+        text = self.text.replace(
+            "| Suite | Result | Total | Passed | Failed | Skipped | Known | New | Duration |",
+            "| Suite | Speed GiB/s | Baseline Speed GiB/s | Result | Total | Passed | "
+            "Failed | Skipped | Duration |")
+        self.assertNotIn(text, self.text)
+        self.assertEqual([], [error for error in rpr.validate_document(text)
+                              if "header" in error and "width" not in error])
+
+    def test_rejects_any_other_slashed_header(self):
+        self.assert_rejected(
+            self.text.replace(
+                "| Suite | Result | Total | Passed | Failed | Skipped | Known | New | Duration |",
+                "| Suite | GiB/day | Result | Total | Passed | Failed | Skipped | Known | "
+                "New |"),
+            "unsupported character in table header")
 
     def test_rejects_cjk(self):
         self.assert_rejected(self.text.replace("Conclusion", "结论"), "CJK")
