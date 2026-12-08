@@ -128,15 +128,28 @@ class ConfigTest(unittest.TestCase):
     def test_valid(self):
         cfg = main_lane.load_config(self._env())
         self.assertEqual(cfg["instance"], "p1-main")
-        self.assertEqual(cfg["suites"], ["ltp:posix-cv-smoke"])
+        self.assertEqual(
+            cfg["suites"],
+            [
+                "ltp:posix-cv-smoke",
+                "ltp:fs_perms_simple",
+                "ltp:fsx",
+                "ltp:fs_bind",
+                "ltp:smoketest",
+                "ltp:io",
+                "ltp:fs-jfs",
+                "ltp:syscalls-jfs",
+            ],
+        )
         self.assertEqual(cfg["cargo_jobs"], 4)
-        self.assertEqual(cfg["lane_timeout"], 10800)
+        self.assertEqual(cfg["lane_timeout"], 18000)
+        self.assertEqual(cfg["suite_timeouts"]["ltp:syscalls-jfs"], 4200)
         self.assertTrue(cfg["run_tests"])
         self.assertFalse(cfg["run_perf"])
-        self.assertEqual(cfg["perf_timeout"], 3600)
+        self.assertEqual(cfg["perf_timeout"], 2700)
         self.assertEqual(cfg["nextest_profile"], "ci-no-ufs")
         self.assertEqual(cfg["nextest_features"], "curvine-server/fault-injection")
-        self.assertEqual(cfg["nextest_timeout"], 7200)
+        self.assertEqual(cfg["nextest_timeout"], 4800)
         self.assertEqual(cfg["cargo_cache"], "curvine-main-lane-cargo")
         self.assertEqual(cfg["cargo_registry_dir"], "")
         self.assertEqual(cfg["rustup_toolchains_dir"], "")
@@ -219,46 +232,71 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(main_lane.LaneError):
             main_lane.load_config(self._env(SUITES=" , "))
 
+    def test_suite_timeouts_override_one_entry(self):
+        cfg = main_lane.load_config(self._env(SUITE_TIMEOUTS="ltp:syscalls-jfs=5400"))
+        self.assertEqual(cfg["suite_timeouts"]["ltp:syscalls-jfs"], 5400)
+        self.assertEqual(cfg["suite_timeouts"]["ltp:fsx"], 900)
+
+    def test_suite_timeouts_reject_bad_entries(self):
+        for bad in ("ltp:syscalls-jfs", "ltp:syscalls-jfs=soon", "ltp:syscalls-jfs=0", "nope=60"):
+            with self.assertRaises(main_lane.LaneError):
+                main_lane.load_config(self._env(SUITE_TIMEOUTS=bad))
+
 
 class SuiteBudgetTest(unittest.TestCase):
     def setUp(self):
         self.now = time.monotonic()
+        self.cfg = {
+            "lane_timeout": 18000,
+            "suite_timeouts": dict(main_lane.SUITE_TIMEOUTS),
+            "run_tests": False,
+            "run_perf": False,
+            "nextest_timeout": 4800,
+            "perf_timeout": 2700,
+        }
 
-    def _budget(self, suites, lane_timeout, elapsed=0):
-        cfg = {"suites": suites, "lane_timeout": lane_timeout}
-        return main_lane.suite_budget(cfg, self.now - elapsed)
+    def _budget(self, suite, elapsed=0, cfg=None, extras=False):
+        return main_lane.suite_budget(
+            cfg or self.cfg, self.now - elapsed, suite, extras=extras
+        )
 
-    def test_single_suite_keeps_the_whole_budget(self):
-        self.assertEqual(self._budget(["ltp:a"], 10800), 10800)
+    def test_known_suite_uses_its_cap(self):
+        self.assertEqual(self._budget("ltp:fs_perms_simple"), 600)
+        self.assertEqual(self._budget("ltp:syscalls-jfs"), 4200)
 
-    def test_budget_is_shared_between_suites(self):
-        self.assertEqual(self._budget(["ltp:a", "ltp:b", "ltp:c"], 10800), 3600)
-        self.assertEqual(self._budget(["ltp:a", "ltp:b"], 10800), 5400)
+    def test_unknown_suite_gets_the_neutral_cap(self):
+        self.assertEqual(
+            self._budget("ltp:posix-cv-edge"), main_lane.DEFAULT_SUITE_TIMEOUT
+        )
 
-    def test_elapsed_time_shortens_the_remaining_share(self):
-        self.assertEqual(self._budget(["ltp:a", "ltp:b"], 10800, elapsed=6000), 4800)
+    def test_elapsed_time_trims_the_cap(self):
+        self.assertEqual(self._budget("ltp:syscalls-jfs", elapsed=15000), 3000)
 
     def test_floor_when_the_budget_is_spent(self):
         self.assertEqual(
-            self._budget(["ltp:a", "ltp:b"], 10800, elapsed=10700),
-            main_lane.MIN_SUITE_TIMEOUT,
+            self._budget("ltp:syscalls-jfs", elapsed=17999), main_lane.MIN_SUITE_TIMEOUT
         )
+
+    def test_first_container_carries_nextest_and_perf(self):
+        cfg = dict(self.cfg, run_tests=True, run_perf=True)
+        self.assertEqual(
+            self._budget("ltp:fsx", cfg=cfg, extras=True),
+            900 + 4800 + 2700,
+        )
+
+    def test_kept_cluster_drops_the_perf_reservation(self):
+        cfg = dict(self.cfg, run_tests=False, run_perf=True, keep_cluster=True)
+        self.assertEqual(self._budget("ltp:fsx", cfg=cfg, extras=True), 900)
+
+    def test_later_containers_get_no_extras(self):
+        cfg = dict(self.cfg, run_tests=True, run_perf=True)
+        self.assertEqual(self._budget("ltp:fsx", cfg=cfg), 900)
 
 
 class NextestBudgetTest(unittest.TestCase):
-    def _budget(self, lane_timeout, nextest_timeout):
-        return main_lane.nextest_budget(
-            {"lane_timeout": lane_timeout, "nextest_timeout": nextest_timeout})
-
-    def test_requested_timeout_is_kept_when_it_fits(self):
-        self.assertEqual(self._budget(10800, 3600), 3600)
-        self.assertEqual(self._budget(10800, 7200), 7200)
-
-    def test_nextest_stops_before_the_container_is_killed(self):
-        self.assertEqual(self._budget(5400, 7200), 4500)
-
-    def test_tiny_share_still_gets_a_real_attempt(self):
-        self.assertEqual(self._budget(600, 7200), 600)
+    def test_requested_timeout_is_passed_through(self):
+        self.assertEqual(main_lane.nextest_budget({"nextest_timeout": 4800}), 4800)
+        self.assertEqual(main_lane.nextest_budget({"nextest_timeout": 600}), 600)
 
 
 class ManifestTest(unittest.TestCase):
@@ -330,7 +368,7 @@ class ManifestTest(unittest.TestCase):
         self.assertIn("RUN_ID=20261207_000000-p1-main", joined)
         self.assertIn("LANE_NAME=main-lane", joined)
         self.assertIn("NEXTEST_PROFILE=ci-no-ufs", joined)
-        self.assertIn("NEXTEST_TIMEOUT=600", joined)
+        self.assertIn("NEXTEST_TIMEOUT=7200", joined)
         self.assertIn("KNOWN_FAILURES=/known-failures", joined)
         self.assertIn("HOST_UID=", joined)
         self.assertIn("curvine-main-lane-cargo:/root/.cargo/registry", joined)
@@ -386,7 +424,7 @@ class ManifestTest(unittest.TestCase):
         self.assertNotIn("known-failures.txt:/known-failures", joined)
         self.assertIn("curvine-main-lane-cargo:/root/.cargo/registry", joined)
 
-    def test_perf_extends_the_container_budget(self):
+    def test_perf_does_not_change_the_container_timeout(self):
         cfg = dict(
             self.cfg,
             repo="/src",
@@ -405,7 +443,8 @@ class ManifestTest(unittest.TestCase):
             "ltp:posix-cv-smoke",
         )
         joined = " ".join(cmd)
-        self.assertEqual(cmd[3], "180")
+        # suite_budget folded the perf reservation in before this point.
+        self.assertEqual(cmd[3], "60")
         self.assertIn("RUN_PERF=1", joined)
         self.assertIn("PERF_TIMEOUT=120", joined)
 

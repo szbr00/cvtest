@@ -38,9 +38,9 @@ on:
         default: true
         type: boolean
       suite:
-        description: 'one or more cvtest suite ids, comma separated'
+        description: 'one or more cvtest suite ids, comma separated (empty = fast gate + full LTP plan)'
         required: false
-        default: ltp:posix-cv-smoke
+        default: ''
         type: string
       publish:
         description: 'publish the sanitized report to the test-reports repository'
@@ -150,12 +150,14 @@ jobs:
       PULL_IMAGE: ${{ inputs.build_image && '0' || '1' }}
       RUN_NEXTEST: ${{ github.event_name == 'workflow_dispatch' && inputs.run_nextest == false && '0' || '1' }}
       RUN_PERF: ${{ github.event_name == 'workflow_dispatch' && inputs.run_perf == false && '0' || '1' }}
-      PERF_TIMEOUT: '3600'
+      # The night budget: suites plus nextest and perf, under the 360-minute
+      # job cap. Per-suite caps live in lanes/main_lane.py.
+      PERF_TIMEOUT: '2700'
       NEXTEST_PROFILE: ci-no-ufs
       NEXTEST_FEATURES: curvine-server/fault-injection
-      NEXTEST_TIMEOUT: '7200'
-      SUITES: ${{ inputs.suite || 'ltp:posix-cv-smoke' }}
-      LANE_TIMEOUT: '10800'
+      NEXTEST_TIMEOUT: '4800'
+      SUITES: ${{ inputs.suite }}
+      LANE_TIMEOUT: '18000'
       CARGO_BUILD_JOBS: '4'
     steps:
       - name: Checkout cvtest lane

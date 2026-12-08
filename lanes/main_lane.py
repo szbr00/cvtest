@@ -81,8 +81,38 @@ def _env_int(env, name, default):
         raise LaneError("%s must be an integer, got %r" % (name, value))
 
 
-DEFAULT_SUITES = "ltp:posix-cv-smoke"
+# The fast gate first, then the seven-suite LTP campaign the historical
+# full-chain report printed.
+DEFAULT_SUITES = ",".join(
+    (
+        "ltp:posix-cv-smoke",
+        "ltp:fs_perms_simple",
+        "ltp:fsx",
+        "ltp:fs_bind",
+        "ltp:smoketest",
+        "ltp:io",
+        "ltp:fs-jfs",
+        "ltp:syscalls-jfs",
+    )
+)
 SUITE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}:[a-z0-9][a-z0-9._-]{0,63}$")
+# Per-suite container caps. syscalls-jfs carries 1252 tests, so an equal share
+# of the night would starve it and hand the leftover to suites that never need
+# it; an unknown id gets a neutral cap. SUITE_TIMEOUTS overrides entries.
+DEFAULT_SUITE_TIMEOUT = 1800
+# A cap covers the whole container: scoped build, deploy, the suite and
+# teardown. The first suite carries the only cold build of the night, and each
+# later container still re-runs the incremental build and one deploy.
+SUITE_TIMEOUTS = {
+    "ltp:posix-cv-smoke": 1800,
+    "ltp:fs_perms_simple": 600,
+    "ltp:fsx": 900,
+    "ltp:fs_bind": 600,
+    "ltp:smoketest": 600,
+    "ltp:io": 1500,
+    "ltp:fs-jfs": 1500,
+    "ltp:syscalls-jfs": 4200,
+}
 
 
 def suite_list(env):
@@ -100,6 +130,32 @@ def suite_list(env):
     if not suites:
         raise LaneError("SUITES resolved to an empty list")
     return suites
+
+
+def suite_timeouts(env):
+    """Per-suite caps, defaulting to the LTP campaign table.
+
+    SUITE_TIMEOUTS takes comma-separated id=seconds pairs and overrides only the
+    ids it names, so a night can stretch syscalls-jfs without touching the rest.
+    """
+    timeouts = dict(SUITE_TIMEOUTS)
+    raw = (env.get("SUITE_TIMEOUTS") or "").strip()
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        name, sep, value = item.partition("=")
+        name = name.strip()
+        if not sep or not SUITE_ID_RE.match(name):
+            raise LaneError("SUITE_TIMEOUTS entries must look like tool:name=seconds, got %r" % item)
+        try:
+            seconds = int(value)
+        except ValueError:
+            raise LaneError("SUITE_TIMEOUTS seconds must be an integer, got %r" % value)
+        if seconds <= 0:
+            raise LaneError("SUITE_TIMEOUTS seconds must be positive, got %r" % value)
+        timeouts[name] = seconds
+    return timeouts
 
 
 def load_config(env=None):
@@ -133,7 +189,10 @@ def load_config(env=None):
         "update": _env_bool(env, "UPDATE", True),
         "pull_image": _env_bool(env, "PULL_IMAGE", True),
         "cargo_jobs": _env_int(env, "CARGO_BUILD_JOBS", 4),
-        "lane_timeout": _env_int(env, "LANE_TIMEOUT", 10800),
+        # The whole night, suites plus the nextest and perf passes. The CI job
+        # is capped at 360 minutes, so this leaves room for checkout and upload.
+        "lane_timeout": _env_int(env, "LANE_TIMEOUT", 18000),
+        "suite_timeouts": suite_timeouts(env),
         "keep_cluster": _env_bool(env, "KEEP_CLUSTER", False),
         "base_dir": base_dir,
         "cargo_cache": cargo_cache,
@@ -142,10 +201,10 @@ def load_config(env=None):
         "profile_debug": env.get("PROFILE_DEBUG", "line-tables-only").strip(),
         "run_tests": _env_bool(env, "RUN_NEXTEST", True),
         "run_perf": _env_bool(env, "RUN_PERF", False),
-        "perf_timeout": _env_int(env, "PERF_TIMEOUT", 3600),
+        "perf_timeout": _env_int(env, "PERF_TIMEOUT", 2700),
         "nextest_profile": env.get("NEXTEST_PROFILE", "ci-no-ufs").strip() or "ci-no-ufs",
         "nextest_features": env.get("NEXTEST_FEATURES", "curvine-server/fault-injection").strip(),
-        "nextest_timeout": _env_int(env, "NEXTEST_TIMEOUT", 7200),
+        "nextest_timeout": _env_int(env, "NEXTEST_TIMEOUT", 4800),
         "known_failures": env.get(
             "KNOWN_FAILURES", os.path.join(base_dir, "config", "known-failures.txt")
         ).strip(),
@@ -290,14 +349,11 @@ def acquire_lock(runs_dir):
 
 
 MIN_SUITE_TIMEOUT = 1800
-# nextest has to stop on its own: if the outer container timeout fires first,
-# the run ends without the run.json the whole report chain reads.
-NEXTEST_MARGIN = 900
 
 
 def nextest_budget(cfg):
-    return min(cfg["nextest_timeout"],
-               max(600, int(cfg["lane_timeout"]) - NEXTEST_MARGIN))
+    """The nextest pass gets its own timeout; the outer container enforces it."""
+    return int(cfg["nextest_timeout"])
 
 
 def perf_enabled(cfg):
@@ -305,17 +361,29 @@ def perf_enabled(cfg):
     return bool(cfg.get("run_perf")) and not cfg.get("keep_cluster")
 
 
-def suite_budget(cfg, started):
+def suite_budget(cfg, started, suite, extras=False):
     """Container timeout for one suite, in seconds.
 
-    LANE_TIMEOUT bounds the night rather than one container, so a multi-suite
-    run cannot outlive the CI job that started it. A suite that finishes early
-    does not hand its unused share to the next one; only the elapsed wall clock
-    shortens what is left, and MIN_SUITE_TIMEOUT keeps a real attempt possible.
+    LANE_TIMEOUT bounds the night: suites, nextest and perf all spend from it.
+    Each suite gets the cap from SUITE_TIMEOUTS (or a neutral default), trimmed
+    by the wall clock still left; a suite that finished early does not hand its
+    unused cap to the next one. The first container also carries the nextest and
+    perf passes, which are added on top because they are reserved for it.
+    MIN_SUITE_TIMEOUT keeps a real attempt possible after an overrun.
     """
-    share = cfg["lane_timeout"] // max(len(cfg["suites"]), 1)
-    seconds_left = int(round(cfg["lane_timeout"] - (time.monotonic() - started)))
-    return max(min(share, seconds_left), MIN_SUITE_TIMEOUT)
+    elapsed = time.monotonic() - started
+    seconds_left = int(round(cfg["lane_timeout"] - elapsed))
+    cap = cfg.get("suite_timeouts", {}).get(suite, DEFAULT_SUITE_TIMEOUT)
+    if seconds_left < MIN_SUITE_TIMEOUT:
+        budget = MIN_SUITE_TIMEOUT
+    else:
+        budget = min(cap, seconds_left)
+    if extras:
+        if cfg.get("run_tests"):
+            budget += nextest_budget(cfg)
+        if perf_enabled(cfg):
+            budget += int(cfg["perf_timeout"])
+    return budget
 
 
 def make_run_root(runs_dir, instance):
@@ -332,7 +400,8 @@ def make_run_root(runs_dir, instance):
 
 def container_command(cfg, run_root, head, version, name, lanes_dir, suite):
     run_perf = perf_enabled(cfg)
-    timeout = int(cfg["lane_timeout"]) + (cfg["perf_timeout"] if run_perf else 0)
+    # suite_budget already folded the nextest and perf reservations in.
+    timeout = int(cfg["lane_timeout"])
     cmd = [
         "timeout",
         "--signal=TERM",
@@ -671,7 +740,9 @@ def main(argv=None):
             # lands in that same first run.
             suite_cfg["run_tests"] = cfg["run_tests"] and index == 0
             suite_cfg["run_perf"] = cfg["run_perf"] and index == 0
-            suite_cfg["lane_timeout"] = suite_budget(cfg, started)
+            suite_cfg["lane_timeout"] = suite_budget(
+                suite_cfg, started, suite, extras=index == 0
+            )
             codes.append(run_suite(suite_cfg, head, version, toolchain, suite, args.dry_run))
         return max(codes)
     except LaneError as exc:
