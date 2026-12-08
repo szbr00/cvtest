@@ -50,6 +50,30 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(self.parse("", 1)["suite"][0], "FAILED")
 
 
+class CuratedSuiteTest(unittest.TestCase):
+    """LTP dropped runtest/fsx and runtest/io after 20230929; the repo restores both."""
+
+    def entries(self, name):
+        path = Path(ROOT) / "suites" / "ltp" / "runtest" / name
+        lines = []
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            tag, _, command = stripped.partition(" ")
+            lines.append((tag, command.strip()))
+        return lines
+
+    def test_io_restores_the_legacy_two_case_definition(self):
+        self.assertEqual([tag for tag, _ in self.entries("io")], ["aio01", "aio02"])
+
+    def test_fsx_uses_the_aiodio_case_the_image_still_ships(self):
+        self.assertEqual(
+            self.entries("fsx"),
+            [("fsx01", "fsx-linux -l 500000 -r 4096 -t 4096 -w 4096 -N 10000")],
+        )
+
+
 class StatusTest(unittest.TestCase):
     def test_skip_only_suite_passes_on_nonzero_exit(self):
         self.assertEqual(ltp._suite_status(0, 5, 1), "passed")

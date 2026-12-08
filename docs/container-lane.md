@@ -215,6 +215,12 @@ per id, in the given order, each with its own host-named run directory. With
 `ltp:posix-cv-smoke`, `ltp:fs_perms_simple`, `ltp:fsx`, `ltp:fs_bind`,
 `ltp:smoketest`, `ltp:io`, `ltp:fs-jfs`, `ltp:syscalls-jfs`
 
+`fsx` and `io` are curated files under `suites/ltp/runtest/`: LTP removed both
+runtest files after 20230929, but the tests image still ships the testcases. The
+repo restores the legacy two-case `io` (aio01/aio02) and a one-case `fsx` on the
+`fsx-linux` definition the image carries in `runtest/ltp-aiodio.part3`; cvtest
+installs curated files into `/opt/ltp/runtest` before each run.
+
 ```bash
 export SUITES="ltp:posix-cv-smoke,ltp:posix-cv-write"
 python3 lanes/main_lane.py
