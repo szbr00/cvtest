@@ -234,13 +234,13 @@ class ReportTest(unittest.TestCase):
                 "status": "passed", "gate_mode": "report_only",
                 "metadata": [{
                     "item": "Create file", "value": 21000.0, "value_unit": "ops/s",
-                    "avg_cost": 1.9, "p50_ms": 2.0, "p95_ms": 4.0, "p99_ms": 4.0,
-                    "max_ms": 20.0, "samples": 200000, "errors": 0, "status": "pass",
+                    "avg_cost_ms": 1.9, "p50_ms": 2.0, "p95_ms": 4.0, "p99_ms": 4.0,
+                    "max_ms": 20.0, "samples": 200000, "errors": 0,
                 }],
                 "fio": [{
                     "item": "Sequential write 64KB", "speed_gib_s": 1.7, "iops": 28000.0,
                     "avg_cost_ms": 9.0, "p50_ms": 8.9, "p95_ms": 10.5, "p99_ms": 11.0,
-                    "max_ms": 18.0, "samples": 262144, "errors": 0, "status": "pass",
+                    "max_ms": 18.0, "samples": 262144, "errors": 0,
                 }],
             }),
         ]
@@ -256,6 +256,35 @@ class ReportTest(unittest.TestCase):
         self.assertIn("### Profile summary", text)
         self.assertIn("### Performance", text)
         self.assertIn("> [!TIP]", text)
+
+    def _perf_row(self, text, item):
+        for line in text.splitlines():
+            if line.startswith("| %s |" % item):
+                return [cell.strip() for cell in line.strip("|").split("|")]
+        self.fail("no %s row in the report" % item)
+
+    def test_perf_verdicts_are_computed_from_the_baseline(self):
+        # The lane writes measured values only, so the report chain owns the
+        # baseline columns, the average cost column and the row verdict.
+        baseline = {
+            "metadata": [{"item": "Create file", "value": 21500.0, "p99_ms": 4.0}],
+            "fio": [{"item": "Sequential write 64KB", "speed_gib_s": 2.2, "p99_ms": 11.0}],
+        }
+        text, meta = report.render(self._aggregate(), baseline)
+        self.assertEqual(report.validate_document(text, meta["date"]), [])
+        metadata = self._perf_row(text, "Create file")
+        self.assertEqual(metadata[1], "21000.0 ops/s")
+        self.assertEqual(metadata[2], "1.9")
+        self.assertEqual(metadata[-4], "-2.3%")
+        self.assertEqual(metadata[-1], "pass")
+        fio = self._perf_row(text, "Sequential write 64KB")
+        self.assertEqual(fio[-4], "-22.7%")
+        self.assertEqual(fio[-1], "fail")
+
+    def test_perf_rows_without_a_baseline_stay_unknown(self):
+        text, meta = report.render(self._aggregate(), {})
+        self.assertEqual(self._perf_row(text, "Create file")[-1], "unknown")
+        self.assertEqual(self._perf_row(text, "Sequential write 64KB")[-1], "unknown")
 
     def test_failed_profile_renders_attribution_and_no_go(self):
         fragments = [

@@ -156,6 +156,11 @@ def _grouped_cases(cases):
     return grouped
 
 
+# The row verdict lives in one place so both report kinds degrade a row the same
+# way; the writers only publish measured values.
+_row_status = container_report._perf_status
+
+
 def _perf_rows(perf, baseline):
     metadata = perf.get("metadata") if isinstance(perf.get("metadata"), list) else []
     fio = perf.get("fio") if isinstance(perf.get("fio"), list) else []
@@ -178,10 +183,11 @@ def _perf_rows(perf, baseline):
         p99_delta = "-"
         if isinstance(p99, (int, float)) and isinstance(base_p99, (int, float)) and base_p99:
             p99_delta = "%+.1f%%" % ((float(p99) / float(base_p99) - 1.0) * 100.0)
+        avg = item.get("avg_cost_ms")
         meta_rows.append([
             name,
             "%s %s" % (value if isinstance(value, (int, float)) else "-", item.get("value_unit") or ""),
-            item.get("avg_cost") if isinstance(item.get("avg_cost"), (int, float)) else "-",
+            avg if isinstance(avg, (int, float)) else "-",
             item.get("p50_ms") if isinstance(item.get("p50_ms"), (int, float)) else "-",
             item.get("p95_ms") if isinstance(item.get("p95_ms"), (int, float)) else "-",
             p99 if isinstance(p99, (int, float)) else "-",
@@ -192,7 +198,7 @@ def _perf_rows(perf, baseline):
             value_delta,
             base_p99 if isinstance(base_p99, (int, float)) else "-",
             p99_delta,
-            _safe_text(item.get("status"), "unknown"),
+            _row_status(value, p99, base),
         ])
 
     fio_rows = []
@@ -226,7 +232,7 @@ def _perf_rows(perf, baseline):
             speed_delta,
             base_p99 if isinstance(base_p99, (int, float)) else "-",
             p99_delta,
-            _safe_text(item.get("status"), "unknown"),
+            _row_status(speed, p99, base),
         ])
     return meta_rows, fio_rows
 
