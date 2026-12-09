@@ -155,7 +155,9 @@ them is driven by evidence the lane writes. With none of it present the report i
 byte-for-byte what it was before: no new headings, no extra gate row, and the
 reconciliation table keeps its `Case names` column.
 
-What the lane may add to `run.json`:
+What the lane may add to `run.json` (the root-cause groups themselves are
+injected by the local agent loop, not by the Actions lane — see
+[container-lane.md](container-lane.md), "Failure analysis"):
 
 - `failure_groups[]`: `id` (must start with `g-`), `class`, `layer`, `confidence`,
   `hypothesis`, `recommendation`, `issue` (a bare number such as `1701`, never a

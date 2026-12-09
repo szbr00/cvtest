@@ -374,17 +374,40 @@ class GroupsFileTest(unittest.TestCase):
             ids = {item["id"] for item in self._read(path)["failure_groups"]}
             self.assertIn("g-jfs-eio", ids)
 
-    def test_cli_without_a_file_still_uses_the_endpoint(self):
+    def test_cli_without_a_file_still_uses_the_caller(self):
         run_json, _, before = make_run(self.tmp)
         root = os.path.join(self.tmp, "runs")
         nested = os.path.join(root, "p1", "run")
         os.makedirs(os.path.join(root, "p1"))
         os.rename(os.path.dirname(run_json), nested)
         with mock.patch.object(attribution, "_call_model",
-                               side_effect=RuntimeError("no credential")) as called:
+                               side_effect=RuntimeError("no endpoint configured")) as called:
             self.assertEqual(attribution.main([root]), 0)
         called.assert_called_once()
         self.assertEqual(self._read(os.path.join(nested, "run.json")), before)
+
+
+class EndpointGuardTest(unittest.TestCase):
+    """The endpoint route stays opt-in: nothing is reachable by default."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_no_default_target_means_no_request(self):
+        with mock.patch.object(attribution.urllib.request, "urlopen") as urlopen:
+            with self.assertRaises(RuntimeError):
+                attribution._call_model("prompt", {"GH_TOKEN": "x"})
+        urlopen.assert_not_called()
+
+    def test_a_credential_alone_never_reaches_out(self):
+        run_json, _, before = make_run(self.tmp)
+        with mock.patch.object(attribution.urllib.request, "urlopen") as urlopen:
+            stats = attribution.attribute_run(run_json, env={"GH_TOKEN": "x"})
+        self.assertIsNone(stats)
+        urlopen.assert_not_called()
+        with open(run_json, "r", encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle), before)
 
 
 if __name__ == "__main__":

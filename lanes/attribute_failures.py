@@ -3,17 +3,19 @@
 
 The old full-chain report explained every failure: class, layer, confidence,
 root cause, recommendation and issue. The lane only knows which cases failed,
-so this step reads the failed-case records (plus the nextest summary, baseline
-and per-test logs when run.json predates them), sends redacted evidence to an
-OpenAI-compatible model, validates the answer and writes failure_groups back
-into run.json. Status, counts and attribution are never changed.
+so this step turns a candidate analysis into validated failure_groups in
+run.json: it reads the failed-case records (plus the nextest summary, baseline
+and per-test logs when run.json predates them), drops what it cannot vouch for,
+and lets unclaimed cases keep the lane's own groups. Status, counts and
+attribution are never changed.
 
-The step is optional: without a credential or endpoint it leaves run.json
-alone and exits 0, and every operational error is non-fatal.
+The analysis arrives from a local agent session through --groups-file, which is
+the route this fork uses. The other caller posts redacted evidence to an
+OpenAI-compatible endpoint a deployment has to name itself: without
+ATTRIBUTION_BASE_URL there is no target, so nothing leaves the machine.
 
-Groups can also be supplied offline with --groups-file, which runs the same
-validation and merge on an analysis written by an agent session, so no evidence
-has to leave the machine.
+Either way a failure is a no-op: run.json is left alone and the exit code stays
+0, since the report is still publishable with the lane's own groups.
 
 Usage:
   attribute_failures.py RUNS_DIR
@@ -45,8 +47,6 @@ MAX_GROUP_CASES = 200
 MAX_GROUPS = 40
 MAX_TEXT = 80
 MAX_LOG_BYTES = 8192
-DEFAULT_BASE_URL = "https://models.github.ai/inference"
-DEFAULT_MODEL = "openai/gpt-4o-mini"
 CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
 GROUP_ID_RE = re.compile(r"^g-[a-z0-9][a-z0-9._-]{0,60}$")
 ISSUE_NUMBER_RE = re.compile(r"#(\d{2,})")
@@ -267,10 +267,13 @@ def _prompt(records, known, new, allowed_issues):
 
 
 def _call_model(prompt, env):
+    """Ask an explicitly configured endpoint; this fork ships no endpoint."""
     api_key = (env.get("ATTRIBUTION_API_KEY") or env.get("GH_TOKEN")
                or env.get("GITHUB_TOKEN"))
-    base_url = env.get("ATTRIBUTION_BASE_URL") or DEFAULT_BASE_URL
-    model = env.get("ATTRIBUTION_MODEL") or DEFAULT_MODEL
+    base_url = env.get("ATTRIBUTION_BASE_URL")
+    model = env.get("ATTRIBUTION_MODEL")
+    if not base_url or not model:
+        raise RuntimeError("no endpoint configured (ATTRIBUTION_BASE_URL and ATTRIBUTION_MODEL)")
     if not api_key:
         raise RuntimeError("no credential (ATTRIBUTION_API_KEY or GH_TOKEN)")
     body = json.dumps({

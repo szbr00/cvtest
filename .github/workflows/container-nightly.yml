@@ -60,7 +60,6 @@ on:
 
 permissions:
   contents: read
-  models: read  # failure attribution uses GitHub Models when no API key is set
 
 concurrency:
   group: container-nightly-${{ github.ref }}
@@ -254,19 +253,9 @@ jobs:
         run: |
           sudo chown -R "$(id -u):$(id -g)" runs .cache 2>/dev/null || true
 
-      - name: Attribute failures
-        # Optional analysis: a missing credential, endpoint or reply leaves the
-        # lane's own groups in place and never changes the verdict.
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 15
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ATTRIBUTION_API_KEY: ${{ secrets.ATTRIBUTION_API_KEY }}
-          ATTRIBUTION_BASE_URL: ${{ vars.ATTRIBUTION_BASE_URL }}
-          ATTRIBUTION_MODEL: ${{ vars.ATTRIBUTION_MODEL }}
-        run: python3 lanes/attribute_failures.py runs
-
+      # Root-cause groups arrive from the local agent loop, which injects its own
+      # analysis with `lanes/attribute_failures.py --groups-file`. No model
+      # endpoint or credential belongs in this lane; see docs/container-lane.md.
       - name: Render Step Summary
         if: always()
         run: |

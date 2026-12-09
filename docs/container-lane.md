@@ -168,21 +168,38 @@ the whole plan when one suite never produced a run.
 
 ## Failure analysis
 
-`lanes/attribute_failures.py` runs after the root-owned evidence is handed back
-and before the report is rendered. It reads `suites[].failed_cases` (and, for
-older runs, `test_summary.json`, `known_failures.json` and the per-test logs),
-redacts paths, URLs, hashes and hosts, and asks an OpenAI-compatible model for
-`failure_groups[]`: class, layer, confidence, root cause, recommendation, issue
-and the cases that share it. This is the detail the public report's
-`### Failure analysis`, `### Failed case summary` and issue sections render.
+The lane writes deterministic groups only: `cvdeploy/runner.py` groups by suite
+and `lanes/nextest_merge.py` by crate, each with the confidence its template can
+actually justify. Anything richer — class, layer, root cause, recommendation,
+issue number — comes from an agent session reading the same evidence locally,
+because the logs and paths behind it are not something this lane sends to an
+inference endpoint.
 
-The step is optional and additive: it never changes `status`, `counts` or
-`failure_attribution`, and any missing credential, endpoint, timeout or unusable
-reply leaves the lane's own groups untouched. The workflow sets `models: read`
-and passes `github.token`; the default backend is GitHub Models. To use another
-OpenAI-compatible endpoint set `ATTRIBUTION_API_KEY` (secret) plus
-`ATTRIBUTION_BASE_URL`/`ATTRIBUTION_MODEL` (repository variables). Run it by
-hand with `python3 lanes/attribute_failures.py runs`.
+`lanes/attribute_failures.py` is the contract between those two halves. It reads
+`suites[].failed_cases` (and, for older runs, `test_summary.json`,
+`known_failures.json` and the per-test logs), validates the candidate groups
+against those records — invented cases, path-shaped prose and issue numbers that
+were not seen in the repository are dropped or fall back to `needs_human` — and
+writes `failure_groups[]` plus each case's `group` link back into `run.json`.
+`status`, `counts` and `failure_attribution` are never touched, and unusable
+input leaves the file exactly as it was.
+
+```bash
+python3 lanes/attribute_failures.py runs --groups-file analysis.json
+```
+
+`analysis.json` holds `{"groups": [...]}` in the shape the report's
+`### Failure analysis`, `### Failed case summary` and issue columns render. One
+file can cover a whole night: groups whose cases are absent from a given run are
+filtered out per run, and cases no group claims keep the lane's own group.
+Re-render after injecting (`tools/aggregate_runs.py`,
+`tools/render_public_report.py`) and publish through the same sanitized
+dispatch — that is the loop the nightly agent automation runs.
+
+The script also carries an OpenAI-compatible caller for a deployment that puts a
+gateway of its own in front of it. That path is opt-in and holds no default: it
+needs `ATTRIBUTION_BASE_URL`, `ATTRIBUTION_MODEL` and a credential, all absent
+from this repository, and the Actions lane does not run it at all.
 
 ## Running the same lane outside Actions
 
