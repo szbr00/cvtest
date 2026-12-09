@@ -232,10 +232,23 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      `suites/xfstests/fuse-exclude.txt` 为规则集、`generic-fuse.txt` 为冻结的
      166 条清单，`modules/xfstests/runner.py` 用同一规则复算并逐条对齐；
      解析 `./check` 汇总段输出与 LTP 同形的 per-suite JSON。
-   - **待办**：executor 尚未分发 xfstests runner（当前显式报 M2）；容器镜像需
-     autoconf/automake/libtool/pkg-config/m4、libuuid-devel、libacl-devel、
-     xfsprogs-devel（configure 硬依赖 xfs/xfs.h）、xfsprogs/xfs_io、bc、attr
-     工具，以及 `mount.fuse.curvine` 与 `/dev/fuse`；10800s 预算需真实计时校准。
+     `cvtest run` 已按 `--suite xfstests:*` 分发到该 runner（参数含
+     `--xfstests/--scratch/--fuse-subtype/--mount-options`），executor 把
+     xfstests 与 LTP 一起路由到同一个 suite 容器入口；容器脚本在
+     `SUITE=xfstests:*` 时尝试装依赖/编译 xfstests，并生成
+     `/sbin/mount.fuse.curvine`（指向 build/dist 里的 `curvine-fuse`）。
+   - **本机实跑（2026-12-09，`curvine/curvine-tests` 固定镜像）**：build 缓存
+     命中，xfstests 容器完成部署后停在 runner 的环境检查上：镜像缺
+     `libacl-devel`（configure 硬依赖 `sys/acl.h`），dnf 源不可达，payload 以
+     `check not executable`/rc=2 收尾，run.json 记 `aborted/suite_aborted`，
+     lane 判红——分发、证据与失败归因都按预期落盘。这一轮还修了两个坑：
+     dnf 忽略 SIGTERM 导致 `timeout` 不生效（改为 `timeout -k`），
+     `--mount-options` 默认值以 `-o` 开头被 argparse 当选项（改用 `=` 形式）。
+   - **待办**：镜像补齐 autoconf/automake/libtool/pkg-config/m4、
+     libuuid-devel、libacl-devel、xfsprogs-devel、xfsprogs/xfs_io、bc、attr
+     （RPM 可从 dl.rockylinux.org 直接取，dnf 源在本机不可用）；当前每个容器
+     都要重编 xfstests，镜像补齐后应改为预装；`mount.fuse.curvine` 与
+     `/dev/fuse` 的真实挂载仍待验证；10800s 预算需真实计时校准。
 2. **cvbench**：场景 manifest（curvine-cli bench + fio），替代当前只报数的
    perf profile；`--small-file-count` 等参数进场景定义，解决第一阶段
    perf metadata 超时。

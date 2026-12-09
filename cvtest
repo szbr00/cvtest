@@ -83,14 +83,36 @@ def run_ltp(cmd, cwd, env, timeout):
         return 124, True
 
 
+def run_xfstests(args):
+    """Dispatch to the xfstests module runner; its payload matches LTP's."""
+    runner = REPO_ROOT / "modules" / "xfstests" / "runner.py"
+    cmd = [sys.executable, str(runner),
+           "--suite", args.suite, "--mount", args.mount,
+           "--xfstests", args.xfstests, "--scratch", args.scratch,
+           "--fuse-subtype", args.fuse_subtype,
+           # The default value starts with '-o', which argparse would read as
+           # a flag; the '=' form keeps it attached.
+           "--mount-options=%s" % args.mount_options]
+    if args.json:
+        cmd += ["--json", args.json]
+    if args.log:
+        cmd += ["--log", args.log]
+    if args.timeout:
+        cmd += ["--timeout", str(args.timeout)]
+    print(f"[cvtest] {' '.join(cmd)}", flush=True)
+    return subprocess.run(cmd).returncode
+
+
 def cmd_run(args):
     tool, _, suite = args.suite.partition(":")
-    if tool != "ltp":
-        return fail(f"unknown tool '{tool}' (only 'ltp' is wired so far)")
+    if tool not in ("ltp", "xfstests"):
+        return fail(f"unknown tool '{tool}' (wired: ltp, xfstests)")
     if not suite:
         return fail("--suite must be <tool>:<name>, e.g. ltp:fs_perms_simple")
     if not os.path.isdir(args.mount):
         return fail(f"mount point {args.mount} is not a directory")
+    if tool == "xfstests":
+        return run_xfstests(args)
     if not os.path.isfile(os.path.join(args.ltp, "runltp")):
         return fail(f"runltp not found at {args.ltp} "
                     f"(run tools/ltp/install-ltp.sh {args.ltp})")
@@ -324,6 +346,14 @@ def main():
                      help="e.g. ltp:fs_perms_simple, ltp:fs-cv-smoke, ltp:syscalls-cv")
     run.add_argument("--mount", required=True, help="Curvine FUSE mount point")
     run.add_argument("--ltp", default="/opt/ltp", help="LTP install prefix (default /opt/ltp)")
+    run.add_argument("--xfstests", default="/opt/xfstests",
+                     help="xfstests install prefix (default /opt/xfstests)")
+    run.add_argument("--scratch", default="/tmp/xfstests-scratch",
+                     help="scratch mount point xfstests manages (default /tmp/xfstests-scratch)")
+    run.add_argument("--fuse-subtype", default=".curvine",
+                     help="FUSE_SUBTYP, i.e. /sbin/mount.fuse<subtype> (default .curvine)")
+    run.add_argument("--mount-options", default="-oallow_other,default_permissions",
+                     help="FUSE options handed to the mount helper")
     run.add_argument("--json", help="write results JSON here")
     run.add_argument("--log", help="runltp flat log path (default: tmpfile)")
     run.add_argument("--timeout", type=int, default=0,

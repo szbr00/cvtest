@@ -180,9 +180,9 @@ class Executor:
 
     def _run_suite(self, job):
         # Suite, test and perf jobs share the phase 1 container entry point for
-        # now: it deploys the cluster and runs one suite. Module-specific
-        # runners replace it in M2; until then only ltp suites are meaningful.
-        if job["module"] != "ltp":
+        # now: it deploys the cluster and runs one suite. ltp and xfstests have
+        # runners behind `cvtest run`; the rest replace it later in M2.
+        if job["module"] not in ("ltp", "xfstests"):
             # Fail loudly instead of feeding a module id to cvtest's LTP
             # runner, which would surface as a confusing container error.
             raise ExecutorError(

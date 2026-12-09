@@ -169,5 +169,43 @@ class CvtestTimeoutTest(unittest.TestCase):
         self.assertEqual(self._run(-5), 2)
 
 
+class XfstestsDispatchTest(unittest.TestCase):
+    def args(self, mount, **overrides):
+        values = dict(
+            suite="xfstests:generic", mount=mount, ltp="/opt/ltp",
+            xfstests="/opt/xfstests", scratch="/tmp/xfstests-scratch",
+            fuse_subtype=".curvine",
+            mount_options="-oallow_other,default_permissions",
+            json=None, log=None, timeout=0)
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def test_cmd_run_delegates_to_the_module_runner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "result.json")
+            log = os.path.join(tmp, "check.log")
+            args = self.args(tmp, json=out, log=log, timeout=42)
+            with mock.patch.object(cvtest.subprocess, "run") as run:
+                run.return_value = SimpleNamespace(returncode=7)
+                code = cvtest.cmd_run(args)
+
+        self.assertEqual(code, 7)
+        argv = run.call_args[0][0]
+        self.assertTrue(argv[1].endswith("modules/xfstests/runner.py"))
+        self.assertEqual(argv[argv.index("--suite") + 1], "xfstests:generic")
+        self.assertEqual(argv[argv.index("--xfstests") + 1], "/opt/xfstests")
+        self.assertIn("--mount-options=-oallow_other,default_permissions", argv)
+        self.assertEqual(argv[argv.index("--json") + 1], out)
+        self.assertEqual(argv[argv.index("--log") + 1], log)
+        self.assertEqual(argv[argv.index("--timeout") + 1], "42")
+
+    def test_a_non_directory_mount_is_rejected_before_dispatch(self):
+        args = self.args("/nonexistent/cvtest-mount")
+        with mock.patch.object(cvtest.subprocess, "run") as run:
+            code = cvtest.cmd_run(args)
+        self.assertEqual(code, 2)
+        run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

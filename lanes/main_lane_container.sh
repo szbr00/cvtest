@@ -30,6 +30,36 @@ if ! command -v ip >/dev/null 2>&1; then
     || echo "lane: iproute2 unavailable; net tests will fail on setup" >&2
 fi
 
+# xfstests needs a tree, xfs_io/bc/attr for the curated generic group, and a
+# /sbin/mount.fuse.curvine helper (FSTYP=fuse mounts through it). The image
+# ships none of them, so build them here; a gap then reads as an aborted
+# suite in run.json instead of a product failure. Every step is best effort.
+if [[ "$SUITE" == xfstests:* ]]; then
+  if [[ ! -x /opt/xfstests/check ]]; then
+    if command -v dnf >/dev/null 2>&1; then
+      # dnf can ignore SIGTERM while a repo hangs; -k turns that into a kill.
+      timeout -k 15 180 dnf -y -q install libacl-devel libtool xfsprogs xfsprogs-devel bc attr \
+        >/dev/null 2>&1 \
+        || echo "lane: cannot install xfstests build prerequisites" >&2
+    fi
+    # Cloning xfstests is the expensive part; keep it inside the suite budget.
+    timeout -k 30 1200 bash /cvtest/tools/xfstests/install-xfstests.sh /opt/xfstests \
+      || echo "lane: xfstests install failed; the suite will abort" >&2
+  fi
+  # xfstests mounts TEST_DIR/SCRATCH_MNT with `mount -t fuse.curvine`, which
+  # execs this helper as `mount.fuse.curvine <dev> <dir> [-o opts]`. cvdeploy
+  # extracted the artifact to /workspace/build/dist and left it mounted, so
+  # the helper can start another client of the same cluster. Source and
+  # options are ignored: the config the deploy wrote already carries defaults.
+  cat > /sbin/mount.fuse.curvine <<'HELPER'
+#!/bin/sh
+exec /workspace/build/dist/lib/curvine-fuse \
+  --conf /workspace/build/dist/conf/curvine-cluster.toml \
+  --mnt-path "$2"
+HELPER
+  chmod 0755 /sbin/mount.fuse.curvine
+fi
+
 work="$RUNS_DIR/work"
 build_version="/workspace/build/dist/build-version"
 mkdir -p "$work"

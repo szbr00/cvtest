@@ -293,7 +293,7 @@ class ExecutorTest(unittest.TestCase):
         self.assertFalse(artifact.is_hit(cache))
 
     def test_unwired_modules_fail_instead_of_faking_a_result(self):
-        # M1 only drives the LTP container; nextest/perf must not silently
+        # Only ltp and xfstests have runners; nextest/perf must not silently
         # produce an empty suite result that reads as green.
         self.seed_cache()
         plan_doc = plan.build_plan(
@@ -309,6 +309,23 @@ class ExecutorTest(unittest.TestCase):
             self.assertEqual(jobs[name]["status"], "failed")
             self.assertIn("M2", jobs[name]["reason"])
         self.assertEqual(jobs["ltp:fs_perms_simple"]["status"], "completed")
+
+    def test_xfstests_jobs_route_through_the_suite_container(self):
+        # M2: the xfstests runner lives behind `cvtest run`, so the executor
+        # hands its suite id to the same container entry point as LTP.
+        self.seed_cache()
+        plan_doc = plan.build_plan(
+            REGISTRY, ["xfstests"], ["xfstests:generic"],
+            COMMIT, image=IMAGE, concurrency=2)
+        backend = FakeBackend()
+        lane_doc = self.run_plan(plan_doc, backend)
+
+        self.assertEqual(backend.started, ["xfstests:generic"])
+        spec = backend.specs[0]
+        self.assertEqual(spec.env["SUITE"], "xfstests:generic")
+        self.assertTrue(spec.fuse)
+        jobs = {job["name"]: job for job in lane_doc["jobs"]}
+        self.assertEqual(jobs["xfstests:generic"]["status"], "completed")
 
     def test_stale_evidence_is_not_reused_for_a_new_run(self):
         self.seed_cache()

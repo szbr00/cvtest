@@ -684,6 +684,13 @@ class ContainerScriptTest(unittest.TestCase):
         self.assertIn("python3 /cvtest/lanes/nextest_merge.py", script)
         self.assertNotIn('"tool": "nextest"', script)
 
+    def test_prepares_xfstests_and_its_fuse_mount_helper(self):
+        script = self._script()
+        self.assertIn('"$SUITE" == xfstests:*', script)
+        self.assertIn("/cvtest/tools/xfstests/install-xfstests.sh", script)
+        self.assertIn("/sbin/mount.fuse.curvine", script)
+        self.assertIn("--mnt-path", script)
+
     def test_runs_perf_and_merges_the_fragment(self):
         script = self._script()
         self.assertIn("RUN_PERF", script)
