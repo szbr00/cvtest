@@ -389,6 +389,18 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(spec.env["NEXTEST_PROFILE"], "ci-custom")
         self.assertEqual(spec.env["NEXTEST_FEATURES"], "curvine-server/etcd")
 
+    def test_perf_scenario_params_reach_the_container_environment(self):
+        self.seed_cache()
+        plan_doc = plan.build_plan(
+            REGISTRY, ["perf"], [], COMMIT, image=IMAGE, concurrency=2)
+        plan_doc["jobs"][1]["params"] = {
+            "small_file_count": "5000", "threads": "4"}
+        backend = FakeBackend()
+        self.run_plan(plan_doc, backend)
+        spec = backend.specs[0]
+        self.assertEqual(spec.env["PERF_SMALL_FILE_COUNT"], "5000")
+        self.assertEqual(spec.env["PERF_THREADS"], "4")
+
     def test_curvine_ci_runs_the_gates_in_its_own_container(self):
         # fmt/clippy gate the checkout; they need neither a cluster nor the
         # build artifact, so the job runs non-privileged without FUSE.

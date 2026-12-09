@@ -329,8 +329,25 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      块并回 run.json；部署失败会落 `deploy_failed`，不会假绿。run.json 种子
      改为 `aborted`，`perf_merge.py` 合并成功后才写 `passed`，容器在部署或
      测量中途被杀也判红。
-   - **待办**：真实跑一轮 metadata+FIO 校准 2700s 预算；场景参数进 plan；
-     再决定是否引入独立 cvbench 场景 manifest。
+   - **校准实跑（2026-12-09，commit `dec55ca3`）**：build 缓存命中，
+     `cvdeploy up` 22 s 就绪，metadata 基准
+     （`--small-file-count 200000 --threads 16`）跑满 runner 的 2400 s
+     （budget 2700 − 300）仍未结束，`timeout` 判 exit 124；run.json 记
+     `failed/suite_failed`（`perf runner produced no profile`），lane 判红。
+     `profile.json` 未生成，`perf.log`/`perf-metadata.log` 均为 0 字节：
+     bench 只在结束时输出 JSON，被杀前没有可读进度。结论：当前 200k/16
+     线程的 metadata 场景在 FUSE 下远超 2700 s 预算，且无中间指标。
+     另一条记录：`profile_manifest.py` 的 `rustc -Vv` 触发 rustup 同步
+     1.98，rsproxy 返回 504，manifest 记 `toolchain=unknown`（cvdeploy 回退，
+     不影响部署）；宿主机探针复现 rsproxy 间歇 504（3 次中 1 次），
+     命名卷缓存（上文 executor 改动）用于避免每个容器重复下载。
+   - **场景参数（2026-12-09）**：`module.json` 的 `params`
+     （`small_file_count`/`threads`）经 plan → executor env
+     （`PERF_SMALL_FILE_COUNT`/`PERF_THREADS`）→ 容器脚本转发给
+     `perf_runner.py`；`CVTEST_PERF_*` 仅作本地一次性覆盖。
+   - **待办**：用更小的 `small_file_count` 先做一次短基准测吞吐，再决定
+     metadata 场景参数与 2700 s 预算的取舍；之后跑完整 metadata+FIO
+     校准；再决定是否引入独立 cvbench 场景 manifest。
 3. **chaos（故障注入）**：容器内自建集群，场景声明式（kill master/worker、
    tc 网络分区、磁盘满、时钟偏移），断言恢复与一致性；作为独立模块，默认
    不进 nightly，先手动/周级触发。

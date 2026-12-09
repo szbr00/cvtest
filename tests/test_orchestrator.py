@@ -40,12 +40,14 @@ class RegistryTest(unittest.TestCase):
 
     def test_module_params_travel_with_the_job(self):
         # The executor must not guess a profile: plan params carry it.
-        data = make_plan(("nextest", "curvine-ci"))
+        data = make_plan(("nextest", "curvine-ci", "perf"))
         by_id = {job["id"]: job for job in data["jobs"]}
         self.assertEqual(by_id["nextest"]["params"],
                          {"profile": "ci-no-ufs",
                           "features": "curvine-server/fault-injection"})
         self.assertEqual(by_id["curvine-ci"]["params"], {"jobs": "4"})
+        self.assertEqual(by_id["perf"]["params"],
+                         {"small_file_count": "200000", "threads": "16"})
         self.assertNotIn("params", by_id["build"])
         self.assertEqual(plan.validate(data, REGISTRY), [])
 

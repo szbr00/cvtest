@@ -401,6 +401,7 @@ class Executor:
         safe_id = _safe(job["id"])
         shutil.rmtree(os.path.join(job_dir, safe_id), ignore_errors=True)
         budget = int(job["budget"])
+        params = job.get("params") or {}
         spec = self._spec(
             image=self._image(job),
             command=["bash", "/lane/perf_container.sh"],
@@ -418,6 +419,10 @@ class Executor:
                 "EXPECTED_VERSION": self.version,
                 # Deploy and teardown live inside the same job budget.
                 "PERF_TIMEOUT": str(max(budget - 300, 300)),
+                "PERF_SMALL_FILE_COUNT": (os.environ.get("CVTEST_PERF_SMALL_FILE_COUNT")
+                                          or params.get("small_file_count") or "200000"),
+                "PERF_THREADS": (os.environ.get("CVTEST_PERF_THREADS")
+                                 or params.get("threads") or "16"),
                 "IMAGE": self._image(job),
                 "PYTHONUNBUFFERED": "1",
                 "HOST_UID": str(os.getuid()),

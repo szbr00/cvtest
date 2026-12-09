@@ -5,6 +5,7 @@
   "runner": "perf-profile",
   "deploy": true,
   "build": ["core", "fuse"],
+  "params": {"small_file_count": "200000", "threads": "16"},
   "budget": 2700,
   "max_parallel": 1
 }

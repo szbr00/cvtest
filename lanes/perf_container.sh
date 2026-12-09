@@ -50,6 +50,8 @@ timeout --signal=TERM --kill-after=30s "${PERF_TIMEOUT:-2100}" \
     --repo /workspace \
     --mount /curvine-fuse \
     --baseline /cvtest/config/full-chain-perf-baseline.json \
+    --small-file-count "${PERF_SMALL_FILE_COUNT:-200000}" \
+    --threads "${PERF_THREADS:-16}" \
     --out "$perf_dir/profile.json" \
   2>&1 | tee "$perf_dir/perf.log"
 perf_rc=${PIPESTATUS[0]}
