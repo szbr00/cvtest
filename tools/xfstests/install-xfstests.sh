@@ -35,6 +35,9 @@ PREFIX="${1:-${XFSTESTS_PREFIX:-/opt/xfstests}}"
 JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)}"
 CC="${CC:-gcc}"
 MARKER="$PREFIX/.cvtest-xfstests-version"
+# The EXIT trap runs after main returns, when a `local work` would already be
+# out of scope and trip `set -u`, so the build directory lives at file scope.
+work=""
 
 die() {
     echo "install-xfstests: $*" >&2
@@ -132,9 +135,8 @@ main() {
         exit 0
     fi
 
-    local work
     work="$(mktemp -d /tmp/cvtest-xfstests-${XFSTESTS_TAG//\//_}.XXXXXX)"
-    cleanup() { rm -rf "$work"; }
+    cleanup() { [ -z "$work" ] || rm -rf "$work"; }
     trap cleanup EXIT
 
     echo ">> Cloning xfstests $XFSTESTS_TAG from $XFSTESTS_REPO ..."
@@ -146,6 +148,14 @@ main() {
     head="$(git -C "$work/src" rev-parse HEAD)"
     [ "$head" = "$XFSTESTS_COMMIT" ] \
         || die "tag $XFSTESTS_TAG points at $head, expected commit $XFSTESTS_COMMIT; refusing a moved pin"
+
+    # FSTYP=fuse assumes the helper passes the dummy *_DEV through as the
+    # mount source; curvine-fuse hardcodes its own. See the patch header.
+    local patch_file
+    patch_file="$(cd "$(dirname "$0")" && pwd)/xfstests-fuse.patch"
+    [ -f "$patch_file" ] || die "missing $patch_file"
+    git -C "$work/src" apply "$patch_file" \
+        || die "cannot apply $patch_file to $XFSTESTS_TAG"
 
     echo ">> Building (make -j$JOBS) ..."
     ( cd "$work/src" && make -j"$JOBS" ) \

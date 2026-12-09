@@ -675,6 +675,9 @@ class ContainerScriptTest(unittest.TestCase):
         self.assertIn("/dev/loop-control", script)
         self.assertIn("mknod", script)
         self.assertIn("install iproute", script)
+        # yum/dnf ignore SIGTERM while a repo hangs, so the bound must kill.
+        self.assertIn("timeout -k 5 30 dnf -y -q install iproute", script)
+        self.assertIn("timeout -k 5 30 yum -y -q install iproute", script)
 
     def test_runs_nextest_and_merges_into_run_json(self):
         script = self._script()
@@ -690,6 +693,15 @@ class ContainerScriptTest(unittest.TestCase):
         self.assertIn("/cvtest/tools/xfstests/install-xfstests.sh", script)
         self.assertIn("/sbin/mount.fuse.curvine", script)
         self.assertIn("--mnt-path", script)
+        # mount(8) waits for the helper, so execing the FUSE daemon would hang
+        # the first test; the helper backgrounds it and polls /proc/mounts.
+        self.assertNotIn("exec /workspace/build/dist/lib/curvine-fuse", script)
+        self.assertIn('"$log" 2>&1 &', script)
+        self.assertIn("/proc/mounts", script)
+        # xfstests remounts TEST_DIR that deploy already mounted; a second
+        # daemon would stack filesystems.
+        self.assertIn('mnt="$2"', script)
+        self.assertIn("exit 0", script)
 
     def test_runs_perf_and_merges_the_fragment(self):
         script = self._script()

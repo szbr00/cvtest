@@ -1,3 +1,4 @@
+import contextlib
 import importlib.util
 import json
 import os
@@ -292,6 +293,33 @@ class RunnerPreconditionTest(unittest.TestCase):
             payload = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(payload["status"], "error")
             self.assertIn("not a directory", payload["error"])
+
+
+class CheckLogTest(unittest.TestCase):
+    def test_the_wrapper_preamble_survives_a_shared_log(self):
+        # cvdeploy opens run.log for the suite's stdout and passes the same
+        # path as --log; truncating it there loses the check output.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            check = root / "check"
+            check.write_text(
+                "#!/bin/sh\n"
+                "echo 'generic/001 1s ... 0s'\n"
+                "echo 'Ran: generic/001'\n"
+                "echo 'Passed all 1 tests'\n",
+                encoding="utf-8")
+            check.chmod(0o755)
+            log = root / "run.log"
+            log.write_text("[cvtest] preamble\n", encoding="utf-8")
+            with open(log, "a", encoding="utf-8") as out:
+                with contextlib.redirect_stdout(out):
+                    code, timed_out = xfstests.run_check(
+                        root, ["generic/001"], dict(os.environ), log)
+            text = log.read_text(encoding="utf-8")
+            self.assertEqual((code, timed_out), (0, False))
+            self.assertIn("[cvtest] preamble", text)
+            self.assertIn("generic/001 1s ... 0s", text)
+            self.assertEqual(text.count("generic/001 1s ... 0s"), 1)
 
 
 class ConfigTest(unittest.TestCase):

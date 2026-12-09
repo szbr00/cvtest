@@ -360,6 +360,20 @@ class _Deadline:
                 timer.cancel()
 
 
+def _shared_log(log_path):
+    """True when log_path is this process's own stdout.
+
+    cvdeploy points the suite's stdout at run.log and also passes the same
+    path as --log. Opening it "w" there truncates the wrapper's preamble and
+    races the append-mode fd cvdeploy keeps; writing twice duplicates every
+    line. In that case stdout alone is the log.
+    """
+    try:
+        return os.path.samestat(os.fstat(sys.stdout.fileno()), os.stat(str(log_path)))
+    except (OSError, ValueError):
+        return False
+
+
 def run_check(root, tests, env, log_path, timeout=0):
     """Run ./check for the given tests; return (return_code, timed_out).
 
@@ -367,7 +381,10 @@ def run_check(root, tests, env, log_path, timeout=0):
     child's cwd is the install prefix. Output is streamed into log_path.
     """
     cmd = ["./check"] + list(tests)
-    with open(str(log_path), "w", encoding="utf-8") as handle:
+    shared = _shared_log(log_path)
+    handle = (sys.stdout if shared
+              else open(str(log_path), "w", encoding="utf-8"))
+    try:
         proc = subprocess.Popen(
             cmd, cwd=str(root), env=env, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, start_new_session=True)
@@ -376,11 +393,15 @@ def run_check(root, tests, env, log_path, timeout=0):
             for line in proc.stdout:
                 handle.write(line)
                 handle.flush()
-                sys.stdout.write(line)
-                sys.stdout.flush()
+                if not shared:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
             return_code = proc.wait()
         finally:
             deadline.cancel()
+    finally:
+        if not shared:
+            handle.close()
     if deadline.expired:
         return 124, True
     return return_code, False

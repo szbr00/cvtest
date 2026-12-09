@@ -21,12 +21,13 @@ for minor in 0 1 2 3 4 5 6 7; do
   [[ -e "/dev/loop$minor" ]] || mknod "/dev/loop$minor" b 7 "$minor" 2>/dev/null || true
 done
 if ! command -v ip >/dev/null 2>&1; then
-  # A repo that hangs must not eat the suite budget: bound every attempt.
+  # A repo that hangs must not eat the suite budget: bound every attempt, and
+  # escalate to SIGKILL because dnf/yum can ignore SIGTERM while a repo hangs.
   # The lane image ships without iproute and its repos are often unreachable,
   # so this is a best-effort top-up for the few net tests that need ip.
-  timeout 30 dnf -y -q install iproute >/dev/null 2>&1 \
-    || timeout 30 microdnf -y install iproute >/dev/null 2>&1 \
-    || timeout 30 yum -y -q install iproute >/dev/null 2>&1 \
+  timeout -k 5 30 dnf -y -q install iproute >/dev/null 2>&1 \
+    || timeout -k 5 30 microdnf -y install iproute >/dev/null 2>&1 \
+    || timeout -k 5 30 yum -y -q install iproute >/dev/null 2>&1 \
     || echo "lane: iproute2 unavailable; net tests will fail on setup" >&2
 fi
 
@@ -47,15 +48,39 @@ if [[ "$SUITE" == xfstests:* ]]; then
       || echo "lane: xfstests install failed; the suite will abort" >&2
   fi
   # xfstests mounts TEST_DIR/SCRATCH_MNT with `mount -t fuse.curvine`, which
-  # execs this helper as `mount.fuse.curvine <dev> <dir> [-o opts]`. cvdeploy
-  # extracted the artifact to /workspace/build/dist and left it mounted, so
-  # the helper can start another client of the same cluster. Source and
-  # options are ignored: the config the deploy wrote already carries defaults.
+  # execs this helper as `mount.fuse.curvine <dev> <dir> [-o opts]`. mount(8)
+  # blocks until the helper exits, so the FUSE client must be detached after
+  # the mount is visible; execing it directly deadlocks the first test. Source
+  # and options are ignored: the deploy config already carries the defaults.
   cat > /sbin/mount.fuse.curvine <<'HELPER'
 #!/bin/sh
-exec /workspace/build/dist/lib/curvine-fuse \
+log=/tmp/mount.fuse.curvine.log
+# xfstests remounts TEST_DIR even when deploy already mounted it; mounting a
+# second daemon over a live mount would stack filesystems, so reuse the one
+# that is there.
+if awk -v mnt="$2" '$2 == mnt && $3 ~ /^fuse/ { found = 1 } END { exit !found }' /proc/mounts; then
+  exit 0
+fi
+/workspace/build/dist/lib/curvine-fuse \
   --conf /workspace/build/dist/conf/curvine-cluster.toml \
-  --mnt-path "$2"
+  --mnt-path "$2" >"$log" 2>&1 &
+pid=$!
+i=0
+while [ "$i" -lt 300 ]; do
+  if grep -qs " $2 fuse" /proc/mounts; then
+    exit 0
+  fi
+  if ! kill -0 "$pid" 2>/dev/null; then
+    echo "mount.fuse.curvine: fuse exited before mounting $2" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+  i=$((i + 1))
+  sleep 0.2
+done
+echo "mount.fuse.curvine: mount at $2 did not appear" >&2
+cat "$log" >&2
+exit 1
 HELPER
   chmod 0755 /sbin/mount.fuse.curvine
 fi
