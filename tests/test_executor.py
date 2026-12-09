@@ -63,7 +63,7 @@ class FakeBackend:
         self._lock = threading.Lock()
 
     def run(self, spec, log_path=None):
-        key = spec.env.get("SUITE") or "build"
+        key = spec.env.get("SUITE") or spec.env.get("RUN_ID") or "build"
         with self._lock:
             self._running += 1
             self.max_running = max(self.max_running, self._running)
@@ -96,8 +96,9 @@ class ExecutorTest(unittest.TestCase):
             plan_doc, self.root, backend, self.repo, ROOT, VERSION,
             lanes=ROOT / "lanes", log=lambda _message: None).run()
 
-    def seed_cache(self, marker="cache-marker"):
-        key = artifact.cache_key(COMMIT, IMAGE, TARGETS)
+    def seed_cache(self, marker="cache-marker", targets=None):
+        targets = targets or TARGETS
+        key = artifact.cache_key(COMMIT, IMAGE, targets)
         cache = artifact.cache_path(self.root, key)
         seed = Path(self._tmp.name) / "seed"
         (seed / "conf").mkdir(parents=True)
@@ -109,7 +110,7 @@ class ExecutorTest(unittest.TestCase):
         artifact.publish(seed, cache)
         artifact.write_meta(cache, {
             "schema_version": 1, "commit": COMMIT, "image": IMAGE,
-            "targets": TARGETS, "dirty": False})
+            "targets": targets, "dirty": False})
         return cache
 
     def test_a_cache_hit_skips_the_build_container(self):
@@ -293,11 +294,11 @@ class ExecutorTest(unittest.TestCase):
         self.assertFalse(artifact.is_hit(cache))
 
     def test_unwired_modules_fail_instead_of_faking_a_result(self):
-        # Only ltp and xfstests have runners; nextest/perf must not silently
+        # Only ltp, xfstests and nextest have runners; perf must not silently
         # produce an empty suite result that reads as green.
         self.seed_cache()
         plan_doc = plan.build_plan(
-            REGISTRY, ["ltp", "nextest", "perf"], ["ltp:fs_perms_simple"],
+            REGISTRY, ["ltp", "perf"], ["ltp:fs_perms_simple"],
             COMMIT, image=IMAGE, concurrency=2)
         backend = FakeBackend()
         lane_doc = self.run_plan(plan_doc, backend)
@@ -305,10 +306,29 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(backend.started, ["ltp:fs_perms_simple"])
         self.assertEqual(lane_doc["status"], "failed")
         jobs = {job["name"]: job for job in lane_doc["jobs"]}
-        for name in ("nextest", "perf"):
-            self.assertEqual(jobs[name]["status"], "failed")
-            self.assertIn("M2", jobs[name]["reason"])
+        self.assertEqual(jobs["perf"]["status"], "failed")
+        self.assertIn("M2", jobs["perf"]["reason"])
         self.assertEqual(jobs["ltp:fs_perms_simple"]["status"], "completed")
+
+    def test_nextest_runs_in_its_own_container_without_a_cluster(self):
+        # nextest compiles from the checkout; deploying a cluster would waste
+        # the budget and couple it to the FUSE path it does not need.
+        self.seed_cache(targets=["core"])
+        plan_doc = plan.build_plan(
+            REGISTRY, ["nextest"], [], COMMIT, image=IMAGE, concurrency=2)
+        backend = FakeBackend()
+        lane_doc = self.run_plan(plan_doc, backend)
+
+        self.assertEqual(backend.started, ["nextest"])
+        spec = backend.specs[0]
+        self.assertEqual(spec.command, ["bash", "/lane/nextest_container.sh"])
+        self.assertFalse(spec.privileged)
+        self.assertFalse(spec.fuse)
+        self.assertEqual(spec.env["RUN_ID"], "nextest")
+        self.assertEqual(spec.env["KNOWN_FAILURES"],
+                         "/cvtest/config/known-failures.txt")
+        jobs = {job["name"]: job for job in lane_doc["jobs"]}
+        self.assertEqual(jobs["nextest"]["status"], "completed")
 
     def test_xfstests_jobs_route_through_the_suite_container(self):
         # M2: the xfstests runner lives behind `cvtest run`, so the executor

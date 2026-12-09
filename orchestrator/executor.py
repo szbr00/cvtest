@@ -181,7 +181,10 @@ class Executor:
     def _run_suite(self, job):
         # Suite, test and perf jobs share the phase 1 container entry point for
         # now: it deploys the cluster and runs one suite. ltp and xfstests have
-        # runners behind `cvtest run`; the rest replace it later in M2.
+        # runners behind `cvtest run`; nextest only needs the checkout, so it
+        # gets its own container without a cluster.
+        if job["module"] == "nextest":
+            return self._run_nextest(job)
         if job["module"] not in ("ltp", "xfstests"):
             # Fail loudly instead of feeding a module id to cvtest's LTP
             # runner, which would surface as a confusing container error.
@@ -235,6 +238,59 @@ class Executor:
             },
             privileged=True,
             fuse=bool(job.get("deploy")),
+            timeout=budget,
+            name=self._name(job),
+        )
+        result = self.backend.run(spec, log_path=os.path.join(work, "job.log"))
+        if self._run_json(job_dir, safe_id) is not None:
+            return
+        detail = "exited %s" % result.exit
+        if result.timed_out:
+            detail = "timed out"
+        if result.oom:
+            detail += "; container was OOMKilled"
+        raise ExecutorError("container %s without run.json" % detail)
+
+    def _run_nextest(self, job):
+        # nextest compiles tests from the checkout and needs no cluster, so it
+        # runs without FUSE or a manifest. The container seeds run.json and
+        # nextest_merge.py classifies failures against the known baseline.
+        job_dir = self._job_dir(job)
+        work = os.path.join(job_dir, "work")
+        os.makedirs(work, exist_ok=True)
+        safe_id = _safe(job["id"])
+        shutil.rmtree(os.path.join(job_dir, safe_id), ignore_errors=True)
+        budget = int(job["budget"])
+        profile = os.environ.get("CVTEST_NEXTEST_PROFILE", "ci-no-ufs")
+        features = os.environ.get(
+            "CVTEST_NEXTEST_FEATURES", "curvine-server/fault-injection")
+        spec = JobSpec(
+            image=self._image(job),
+            command=["bash", "/lane/nextest_container.sh"],
+            mounts=[
+                (self.repo, "/workspace", False),
+                (self.cvtest, "/cvtest", True),
+                (self.lanes, "/lane", True),
+                (job_dir, "/runs", False),
+            ],
+            env={
+                "RUNS_DIR": "/runs",
+                "RUN_ID": safe_id,
+                "EXPECTED_COMMIT": self.plan["revision"]["commit"],
+                "EXPECTED_VERSION": self.version,
+                "NEXTEST_CONFIG": "/workspace/curvine-tests/regression/nextest.toml",
+                "NEXTEST_PROFILE": profile,
+                "NEXTEST_FEATURES": features,
+                # Leave the outer container time to report a timed-out run.
+                "NEXTEST_TIMEOUT": str(max(budget - 120, 60)),
+                "KNOWN_FAILURES": "/cvtest/config/known-failures.txt",
+                "IMAGE": self._image(job),
+                "PYTHONUNBUFFERED": "1",
+                "HOST_UID": str(os.getuid()),
+                "HOST_GID": str(os.getgid()),
+            },
+            privileged=False,
+            fuse=False,
             timeout=budget,
             name=self._name(job),
         )

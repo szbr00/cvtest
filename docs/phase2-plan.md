@@ -257,6 +257,18 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
    不进 nightly，先手动/周级触发。
 4. **Curvine CI**：待确认具体范围（curvine 仓库哪些测试与门禁）。初版倾向
    接入 cargo nextest 全量 + fmt/clippy 门禁，作为 `module: curvine-ci`。
+   - **状态（2026-12-09）**：现有 `nextest` 模块已独立成 job，不再寄生在
+     LTP suite 容器里。executor 用 `lanes/nextest_container.sh` 起一个无集群、
+     非 privileged 的容器；`lanes/nextest_run_json.py` 先铺 v3 `run.json`
+     骨架，再复用 known-failures 分类与 `nextest_merge.py` 合并。
+   - **本机实跑（2026-12-09）**：`core` 构建一次后，nextest job 跑完
+     workspace 4020 个用例（4009 通过、11 个已知失败、0 新增），
+     `run.json` 通过 schema 校验，状态 `known_failures`，lane 判绿；
+     与第一阶段基线一致。构建与测试分属两个容器，验证了模块独立调度。
+   - **待办**：`fmt/clippy` 门禁尚未纳入；nextest job 目前用
+     `ci-no-ufs`/fault-injection 默认 profile，等 plan 契约能携带模块参数后
+     再下沉到 plan；首跑暴露的 `finished_at` 回填缺 `/cvtest` 路径，已改为
+     显式 `sys.path` 并加了脚本级测试。
 5. **验收**：每个模块可单独运行并可按需并入 nightly；报告按 `tool` 分组；
    known-failure 基线支持 per-tool。
 
