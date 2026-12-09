@@ -293,22 +293,39 @@ class ExecutorTest(unittest.TestCase):
             self.root, artifact.cache_key(COMMIT, IMAGE, TARGETS))
         self.assertFalse(artifact.is_hit(cache))
 
-    def test_unwired_modules_fail_instead_of_faking_a_result(self):
-        # Only ltp, xfstests and nextest have runners; perf must not silently
-        # produce an empty suite result that reads as green.
+    def test_perf_deploys_its_own_cluster_from_the_shared_artifact(self):
+        # perf cannot reuse the phase 1 RUN_PERF branch: it would rebuild the
+        # tree. The module owns a container that deploys the cached artifact.
         self.seed_cache()
         plan_doc = plan.build_plan(
-            REGISTRY, ["ltp", "perf"], ["ltp:fs_perms_simple"],
-            COMMIT, image=IMAGE, concurrency=2)
+            REGISTRY, ["perf"], [], COMMIT, image=IMAGE, concurrency=2)
         backend = FakeBackend()
         lane_doc = self.run_plan(plan_doc, backend)
 
-        self.assertEqual(backend.started, ["ltp:fs_perms_simple"])
-        self.assertEqual(lane_doc["status"], "failed")
+        self.assertEqual(backend.started, ["perf"])
+        spec = backend.specs[0]
+        self.assertEqual(spec.command, ["bash", "/lane/perf_container.sh"])
+        self.assertTrue(spec.privileged)
+        self.assertTrue(spec.fuse)
+        self.assertEqual(spec.env["RUN_ID"], "perf")
+        self.assertEqual(spec.env["PERF_TIMEOUT"], "2400")
+        self.assertTrue(mount_host(spec, "/workspace/build/dist").is_dir())
         jobs = {job["name"]: job for job in lane_doc["jobs"]}
-        self.assertEqual(jobs["perf"]["status"], "failed")
-        self.assertIn("M2", jobs["perf"]["reason"])
-        self.assertEqual(jobs["ltp:fs_perms_simple"]["status"], "completed")
+        self.assertEqual(jobs["perf"]["status"], "completed")
+
+    def test_a_perf_deploy_failure_is_not_green(self):
+        self.seed_cache()
+
+        def failed_deploy(spec):
+            write_run_json(spec, "deploy_failed")
+            return JobResult(exit=1)
+
+        plan_doc = plan.build_plan(
+            REGISTRY, ["perf"], [], COMMIT, image=IMAGE, concurrency=2)
+        lane_doc = self.run_plan(plan_doc, FakeBackend({"perf": failed_deploy}))
+        jobs = {job["name"]: job for job in lane_doc["jobs"]}
+        self.assertEqual(jobs["perf"]["status"], "deploy_failed")
+        self.assertEqual(lane_doc["status"], "failed")
 
     def test_nextest_runs_in_its_own_container_without_a_cluster(self):
         # nextest compiles from the checkout; deploying a cluster would waste

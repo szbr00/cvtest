@@ -18,7 +18,7 @@ rm -f "$junit_src"
 
 # cvdeploy writes run.json when it deploys; this module has no cluster, so it
 # seeds the same v3 shape and nextest_merge.py updates status/suites/attribution.
-python3 /cvtest/lanes/nextest_run_json.py --out "$run_dir/run.json"
+python3 /cvtest/lanes/run_json_seed.py --out "$run_dir/run.json"
 
 features_args=()
 if [[ -n "${NEXTEST_FEATURES:-}" ]]; then

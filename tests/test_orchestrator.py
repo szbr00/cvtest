@@ -85,6 +85,27 @@ class PlanTest(unittest.TestCase):
         for job in data["jobs"]:
             self.assertEqual(job["image"], "registry/curvine-test:1")
 
+    def test_a_module_can_pin_its_own_image(self):
+        registry = copy.deepcopy(REGISTRY)
+        module_image = "registry/xfstests@sha256:" + "b" * 64
+        registry["xfstests"]["image"] = module_image
+        data = plan.build_plan(
+            registry, ["xfstests"], None, COMMIT,
+            image="registry/base@sha256:" + "a" * 64, concurrency=2)
+        by_id = {job["id"]: job for job in data["jobs"]}
+        self.assertEqual(by_id["build"]["image"], "registry/base@sha256:" + "a" * 64)
+        self.assertEqual(by_id["xfstests:generic"]["image"], module_image)
+        self.assertEqual(plan.validate(data, registry), [])
+
+    def test_a_tagged_module_image_is_rejected(self):
+        registry = copy.deepcopy(REGISTRY)
+        registry["xfstests"]["image"] = "registry/xfstests:latest"
+        data = plan.build_plan(
+            registry, ["xfstests"], None, COMMIT,
+            image="registry/base@sha256:" + "a" * 64, concurrency=2)
+        errors = plan.validate(data, registry)
+        self.assertTrue(any("digest" in error for error in errors), errors)
+
     def test_repo_is_optional_but_kept_when_given(self):
         self.assertNotIn("repo", make_plan()["revision"])
         self.assertEqual(make_plan(repo="CurvineIO/curvine")["revision"]["repo"],

@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# perf module: deploy this job's own cluster from the shared build artifact and
+# run the metadata + FIO benchmarks. The benchmark stays report-only (phase 1
+# contract): measurements land in run.json's performance block, and a failed
+# row does not turn the lane red. A job that cannot deploy or measure at all
+# does fail, because there is nothing to report.
+set -Eeuo pipefail
+
+: "${RUNS_DIR:?}" "${RUN_ID:?}" "${EXPECTED_COMMIT:?}" "${EXPECTED_VERSION:?}" "${IMAGE:?}"
+
+cd /workspace
+git config --global --add safe.directory /workspace
+
+run_dir="$RUNS_DIR/$RUN_ID"
+perf_dir="$run_dir/perf"
+mkdir -p "$perf_dir"
+# A rerun must not inherit a previous measurement.
+rm -f "$perf_dir/profile.json" "$perf_dir/manifest.json"
+
+python3 /cvtest/lanes/run_json_seed.py --out "$run_dir/run.json"
+
+python3 /cvtest/lanes/profile_manifest.py \
+  --repo /workspace \
+  --image "$IMAGE" \
+  --instance "p2-perf-${RUN_ID}" \
+  --mount /curvine-fuse \
+  --out "$perf_dir/manifest.json" >/dev/null
+
+teardown() {
+  PYTHONPATH=/cvtest python3 -m cvdeploy down \
+    --manifest "$perf_dir/manifest.json" \
+    --log "$perf_dir/teardown.log" || true
+}
+trap teardown EXIT
+
+if ! PYTHONPATH=/cvtest python3 -m cvdeploy up \
+    --manifest "$perf_dir/manifest.json" \
+    --log "$perf_dir/deploy.log"; then
+  python3 /cvtest/lanes/run_json_seed.py --out "$run_dir/run.json" \
+    --status deploy_failed --message "cvdeploy up failed"
+  exit 1
+fi
+
+set +e
+timeout --signal=TERM --kill-after=30s "${PERF_TIMEOUT:-2100}" \
+  python3 /cvtest/lanes/profiles/perf_runner.py \
+    --repo /workspace \
+    --mount /curvine-fuse \
+    --baseline /cvtest/config/full-chain-perf-baseline.json \
+    --out "$perf_dir/profile.json" \
+  2>&1 | tee "$perf_dir/perf.log"
+perf_rc=${PIPESTATUS[0]}
+set -e
+echo "perf: runner exit $perf_rc"
+
+if [[ ! -f "$perf_dir/profile.json" ]]; then
+  python3 /cvtest/lanes/run_json_seed.py --out "$run_dir/run.json" \
+    --status failed --message "perf runner produced no profile (exit $perf_rc)"
+  exit 1
+fi
+
+if ! python3 /cvtest/lanes/perf_merge.py \
+    --profile-json "$perf_dir/profile.json" \
+    --run-json "$run_dir/run.json" \
+    --perf-dir "$perf_dir"; then
+  python3 /cvtest/lanes/run_json_seed.py --out "$run_dir/run.json" \
+    --status failed --message "perf fragment could not be merged"
+  exit 1
+fi
+
+python3 - "$run_dir/run.json" <<'PY'
+import json
+import sys
+
+sys.path.insert(0, "/cvtest")
+from cvdeploy.result import now_iso
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as handle:
+    run = json.load(handle)
+run["finished_at"] = now_iso()
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(run, handle, indent=2)
+    handle.write("\n")
+PY
+
+if [[ -n "${HOST_UID:-}" ]]; then
+  chown -R "$HOST_UID:${HOST_GID:-$HOST_UID}" "$RUNS_DIR" 2>/dev/null || true
+fi
+exit 0

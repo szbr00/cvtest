@@ -50,6 +50,12 @@ class DockerBackend(Backend):
         code = None
         timed_out = False
         oom = False
+        # A cancelled lane leaves its container behind; the deterministic name
+        # would otherwise make every rerun fail with "name already in use".
+        subprocess.run(
+            ["docker", "rm", "-f", name],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
         log = open(log_path, "w", encoding="utf-8") if log_path else None
         try:
             proc = subprocess.Popen(
