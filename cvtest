@@ -9,8 +9,9 @@ Usage:
     ./cvtest run --suite ltp:fs-cv-smoke     --mount /curvine-fuse \\
         --ltp /opt/ltp --json out.json --timeout 1500
 
-    # phase 2 lane contracts (no containers yet)
+    # phase 2 lane contracts (plan.json in, lane.json out)
     ./cvtest plan --module ltp --suite ltp:posix-cv-smoke --commit <40-hex>
+    ./cvtest lane run --plan plan.json --runs runs/
     ./cvtest lane run --plan plan.json --dry-run
     ./cvtest lane report --runs runs/ --out lane.json
 
@@ -42,10 +43,12 @@ import tempfile
 from pathlib import Path
 
 from cvdeploy.evidence import parse_ltp_cases
+from orchestrator import executor as executor_mod
 from orchestrator import lane as lane_mod
 from orchestrator import modules as module_registry
 from orchestrator import plan as lane_plan
 from orchestrator import scheduler
+from orchestrator.backends.docker import DockerBackend
 
 REPO_ROOT = Path(__file__).resolve().parent
 
@@ -254,14 +257,44 @@ def cmd_lane_run(args):
             print(f"cvtest: plan: {error}", file=sys.stderr)
         return 2
     try:
-        for index, batch in enumerate(scheduler.waves(data), 1):
-            print(f"[cvtest] wave {index}: {' '.join(batch)}")
+        waves = scheduler.waves(data)
     except ValueError as exc:
         return fail(str(exc))
+    for index, batch in enumerate(waves, 1):
+        print(f"[cvtest] wave {index}: {' '.join(batch)}")
     print(f"[cvtest] plan digest {lane_plan.digest(data)}", file=sys.stderr)
-    if not args.dry_run:
-        return fail("container execution is not wired yet (phase 2 M1); use --dry-run")
-    return 0
+    if args.dry_run:
+        return 0
+    repo = os.environ.get("REPO_DIR", "").strip()
+    if not repo:
+        return fail("lane run needs REPO_DIR (the curvine checkout to build and mount)")
+    for name in ("docker", "timeout"):
+        if not shutil.which(name):
+            return fail("%s is required to run a lane" % name)
+    from lanes import main_lane
+    try:
+        head = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        version = main_lane.predict_version(repo)
+    except main_lane.LaneError as exc:
+        return fail(str(exc))
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return fail(f"cannot read REPO_DIR {repo}: {exc}")
+    if head != data["revision"]["commit"]:
+        return fail(f"REPO_DIR HEAD {head[:12]} does not match the plan commit "
+                    f"{data['revision']['commit'][:12]}")
+    if version.endswith("-dirty"):
+        return fail("REPO_DIR has uncommitted changes; the lane needs a clean checkout")
+    try:
+        result = executor_mod.Executor(
+            data, args.runs, DockerBackend(), repo, REPO_ROOT, version,
+            lanes=REPO_ROOT / "lanes").run()
+    except executor_mod.ExecutorError as exc:
+        return fail(str(exc))
+    except OSError as exc:
+        return fail(str(exc))
+    return executor_mod.exit_code(result)
 
 
 def cmd_lane_report(args):
@@ -317,10 +350,13 @@ def main():
                           help="inspect a plan and aggregate run evidence (phase 2)")
     lane_sub = lane.add_subparsers(dest="lane_cmd", required=True)
 
-    lane_run = lane_sub.add_parser("run", help="show the launch waves for a plan")
+    lane_run = lane_sub.add_parser("run", help="run a plan: build once, execute its waves")
     lane_run.add_argument("--plan", required=True)
+    lane_run.add_argument("--runs", default="runs",
+                          help="lane root holding jobs/, build-cache/ and lane.json "
+                               "(default runs/)")
     lane_run.add_argument("--dry-run", action="store_true",
-                          help="required until M1 wires container execution")
+                          help="print the launch waves and start nothing")
     lane_run.set_defaults(func=cmd_lane_run)
 
     lane_report = lane_sub.add_parser("report",

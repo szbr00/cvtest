@@ -1,0 +1,363 @@
+"""Phase 2 M1 executor: build cache, artifact reuse and wave execution.
+
+Every test drives a FakeBackend, so no docker daemon (or root/FUSE) is needed.
+The fake writes the same run.json the container would and records the order and
+overlap of the specs it was handed.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from orchestrator import artifact, executor, modules, plan, scheduler  # noqa: E402
+from orchestrator.backends import docker  # noqa: E402
+from orchestrator.backends.base import JobResult, JobSpec  # noqa: E402
+
+COMMIT = "b" * 40
+IMAGE = "sha256:" + "c" * 64
+VERSION = "test-abcdef1"
+TARGETS = ["core", "fuse"]
+REGISTRY = modules.load_registry(ROOT)
+
+
+def make_plan(suites, concurrency=2):
+    return plan.build_plan(REGISTRY, ["ltp"], suites, COMMIT,
+                           image=IMAGE, concurrency=concurrency)
+
+
+def mount_host(spec, target):
+    for source, dest, _readonly in spec.mounts:
+        if dest == target:
+            return Path(source)
+    raise AssertionError("no mount for %s in %r" % (target, spec.mounts))
+
+
+def write_run_json(spec, status, **fields):
+    run_dir = mount_host(spec, "/runs") / spec.env["RUN_ID"]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    payload = {"status": status, "tool": "ltp",
+               "suite": spec.env.get("SUITE", "")}
+    payload.update(fields)
+    (run_dir / "run.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+class FakeBackend:
+    """In-process backend that records specs and fakes container side effects."""
+
+    def __init__(self, hooks=None, delay=0.0):
+        self.hooks = hooks or {}
+        self.delay = delay
+        self.started = []
+        self.specs = []
+        self.max_running = 0
+        self._running = 0
+        self._lock = threading.Lock()
+
+    def run(self, spec, log_path=None):
+        key = spec.env.get("SUITE") or "build"
+        with self._lock:
+            self._running += 1
+            self.max_running = max(self.max_running, self._running)
+            self.started.append(key)
+            self.specs.append(spec)
+        try:
+            if self.delay:
+                time.sleep(self.delay)
+            hook = self.hooks.get(key)
+            if hook is not None:
+                return hook(spec)
+            if key != "build":
+                write_run_json(spec, "passed")
+            return JobResult(exit=0)
+        finally:
+            with self._lock:
+                self._running -= 1
+
+
+class ExecutorTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "runs"
+        self.repo = Path(self._tmp.name) / "repo"
+        self.repo.mkdir()
+
+    def run_plan(self, plan_doc, backend):
+        return executor.Executor(
+            plan_doc, self.root, backend, self.repo, ROOT, VERSION,
+            lanes=ROOT / "lanes", log=lambda _message: None).run()
+
+    def seed_cache(self, marker="cache-marker"):
+        key = artifact.cache_key(COMMIT, IMAGE, TARGETS)
+        cache = artifact.cache_path(self.root, key)
+        seed = Path(self._tmp.name) / "seed"
+        (seed / "conf").mkdir(parents=True)
+        (seed / "build-version").write_text(
+            "version=%s\npackage_version=%s\ncommit=%s\n"
+            % (VERSION, VERSION, COMMIT[:7]), encoding="utf-8")
+        (seed / "marker.txt").write_text(marker, encoding="utf-8")
+        (seed / "conf" / "curvine-cluster.toml").write_text("seed", encoding="utf-8")
+        artifact.publish(seed, cache)
+        artifact.write_meta(cache, {
+            "schema_version": 1, "commit": COMMIT, "image": IMAGE,
+            "targets": TARGETS, "dirty": False})
+        return cache
+
+    def test_a_cache_hit_skips_the_build_container(self):
+        self.seed_cache()
+        backend = FakeBackend()
+        lane = self.run_plan(make_plan(["ltp:fs_perms_simple"]), backend)
+        self.assertEqual(backend.started, ["ltp:fs_perms_simple"])
+        build = lane["jobs"][0]
+        self.assertEqual(build, {"name": "build", "status": "completed", "cached": True})
+        self.assertEqual(lane["status"], "completed")
+
+    def test_a_cache_miss_builds_once_and_publishes(self):
+        def build_hook(spec):
+            dist = mount_host(spec, "/workspace") / "build" / "dist"
+            (dist / "lib").mkdir(parents=True)
+            (dist / "build-version").write_text(
+                "version=%s\npackage_version=%s\ncommit=%s\n"
+                % (VERSION, VERSION, COMMIT[:7]), encoding="utf-8")
+            (dist / "lib" / "curvine-server").write_text("server", encoding="utf-8")
+            return JobResult(exit=0)
+
+        backend = FakeBackend({"build": build_hook})
+        lane = self.run_plan(make_plan(["ltp:fs_perms_simple"]), backend)
+        self.assertEqual(backend.started[0], "build")
+        cache = artifact.cache_path(
+            self.root, artifact.cache_key(COMMIT, IMAGE, TARGETS))
+        self.assertTrue(artifact.is_hit(cache))
+        meta = json.loads((Path(cache) / "build.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["commit"], COMMIT)
+        self.assertEqual(meta["image"], IMAGE)
+        self.assertEqual(meta["targets"], TARGETS)
+        self.assertFalse(meta["dirty"])
+        self.assertTrue((Path(cache) / "dist" / "lib" / "curvine-server").is_file())
+        self.assertEqual(lane["status"], "completed")
+        self.assertFalse(lane["jobs"][0]["cached"])
+
+        suite_spec = [spec for spec in backend.specs
+                      if spec.env.get("SUITE") == "ltp:fs_perms_simple"][0]
+        self.assertEqual(suite_spec.env["SKIP_BUILD"], "1")
+        self.assertTrue(suite_spec.privileged)
+        self.assertTrue(suite_spec.fuse)
+
+    def test_each_job_gets_an_isolated_writable_dist(self):
+        self.seed_cache()
+        seen = {}
+
+        def make_hook():
+            def hook(spec):
+                dist = mount_host(spec, "/workspace/build/dist")
+                suite = spec.env["SUITE"]
+                seen[suite] = {
+                    "dist": dist,
+                    "marker": (dist / "marker.txt").read_text(encoding="utf-8"),
+                }
+                (dist / "conf" / "curvine-cluster.toml").write_text(
+                    "suite=" + suite, encoding="utf-8")
+                (dist / ("written-by-" + suite.replace(":", "-") + ".txt")).write_text(
+                    suite, encoding="utf-8")
+                write_run_json(spec, "passed")
+                return JobResult(exit=0)
+            return hook
+
+        suites = ["ltp:fs_perms_simple", "ltp:fsx"]
+        backend = FakeBackend({name: make_hook() for name in suites})
+        self.run_plan(make_plan(suites), backend)
+
+        first, second = (seen[name] for name in suites)
+        self.assertNotEqual(first["dist"], second["dist"])
+        self.assertEqual(first["marker"], "cache-marker")
+        self.assertEqual(second["marker"], "cache-marker")
+        # A write from one job never shows up in the other's copy or the cache.
+        self.assertFalse((second["dist"] / "written-by-ltp-fs_perms_simple.txt").exists())
+        self.assertFalse((first["dist"] / "written-by-ltp-fsx.txt").exists())
+        self.assertEqual(
+            (first["dist"] / "conf" / "curvine-cluster.toml").read_text(encoding="utf-8"),
+            "suite=ltp:fs_perms_simple")
+        self.assertEqual(
+            (second["dist"] / "conf" / "curvine-cluster.toml").read_text(encoding="utf-8"),
+            "suite=ltp:fsx")
+        cache = artifact.cache_path(
+            self.root, artifact.cache_key(COMMIT, IMAGE, TARGETS))
+        self.assertEqual(
+            (Path(cache) / "dist" / "conf" / "curvine-cluster.toml").read_text(
+                encoding="utf-8"),
+            "seed")
+
+    def test_waves_run_in_parallel_up_to_the_cap(self):
+        self.seed_cache()
+        suites = ["ltp:posix-cv-smoke", "ltp:fs_perms_simple", "ltp:fsx", "ltp:fs_bind"]
+        backend = FakeBackend(delay=0.1)
+        plan_doc = make_plan(suites, concurrency=2)
+        lane = self.run_plan(plan_doc, backend)
+
+        self.assertEqual(scheduler.waves(plan_doc), [
+            ["build"], ["ltp:posix-cv-smoke", "ltp:fs_perms_simple"],
+            ["ltp:fsx", "ltp:fs_bind"]])
+        self.assertNotIn("build", backend.started)
+        self.assertLessEqual(backend.max_running, 2)
+        self.assertGreaterEqual(backend.max_running, 2)
+        self.assertEqual(set(backend.started[0:2]), set(suites[:2]))
+        self.assertEqual(set(backend.started[2:4]), set(suites[2:]))
+        self.assertEqual(lane["status"], "completed")
+
+    def test_one_failed_job_does_not_stop_the_others(self):
+        self.seed_cache()
+        suites = ["ltp:fs_perms_simple", "ltp:fsx"]
+        backend = FakeBackend({
+            "ltp:fs_perms_simple": lambda spec: JobResult(exit=1),
+            "ltp:fsx": None,
+        })
+        lane = self.run_plan(make_plan(suites), backend)
+        self.assertEqual(set(backend.started), set(suites))
+        self.assertEqual(lane["status"], "failed")
+        jobs = {job["name"]: job for job in lane["jobs"]}
+        self.assertEqual(jobs["ltp:fs_perms_simple"]["status"], "failed")
+        self.assertIn("without run.json", jobs["ltp:fs_perms_simple"]["reason"])
+        self.assertEqual(jobs["ltp:fsx"]["status"], "completed")
+        self.assertTrue((self.root / "lane.json").is_file())
+
+    def test_a_failed_build_blocks_the_suite_jobs(self):
+        backend = FakeBackend({"build": lambda spec: JobResult(exit=1)})
+        lane = self.run_plan(make_plan(["ltp:fs_perms_simple"]), backend)
+        self.assertEqual(backend.started, ["build"])
+        self.assertEqual(lane["status"], "failed")
+        jobs = {job["name"]: job for job in lane["jobs"]}
+        self.assertEqual(jobs["build"]["status"], "failed")
+        self.assertIn("no cached build artifact", jobs["ltp:fs_perms_simple"]["reason"])
+
+    def test_lane_json_aggregates_run_json_statuses(self):
+        self.seed_cache()
+        suites = ["ltp:fs_perms_simple", "ltp:fsx"]
+        backend = FakeBackend({
+            "ltp:fs_perms_simple": lambda spec: (
+                write_run_json(spec, "passed", passed_count=5),
+                JobResult(exit=0))[1],
+            "ltp:fsx": lambda spec: (
+                write_run_json(spec, "known_failures"), JobResult(exit=0))[1],
+        })
+        lane = self.run_plan(make_plan(suites), backend)
+        self.assertEqual(lane["status"], "known_failures")
+        self.assertEqual([job["name"] for job in lane["jobs"]],
+                         ["build"] + suites)
+        by_name = {job["name"]: job for job in lane["jobs"]}
+        self.assertEqual(by_name["ltp:fs_perms_simple"]["status"], "completed")
+        self.assertEqual(by_name["ltp:fs_perms_simple"]["passed_count"], 5)
+        self.assertEqual(by_name["ltp:fsx"]["status"], "known_failures")
+        written = json.loads((self.root / "lane.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["status"], "known_failures")
+        self.assertEqual(len(written["jobs"]), 3)
+        self.assertEqual(executor.exit_code(lane), 0)
+        self.assertEqual(executor.exit_code({"status": "failed"}), 1)
+        self.assertEqual(executor.exit_code({"status": "completed"}), 0)
+
+
+class CacheKeyTest(unittest.TestCase):
+    def test_the_key_is_stable_and_ignores_target_order(self):
+        first = artifact.cache_key(COMMIT, IMAGE, ["fuse", "core"])
+        second = artifact.cache_key(COMMIT, IMAGE, ["core", "fuse"])
+        self.assertEqual(first, second)
+        self.assertEqual(first, artifact.cache_key(COMMIT, IMAGE, TARGETS))
+
+    def test_the_key_changes_with_any_input(self):
+        base = artifact.cache_key(COMMIT, IMAGE, TARGETS)
+        self.assertNotEqual(base, artifact.cache_key("d" * 40, IMAGE, TARGETS))
+        self.assertNotEqual(base, artifact.cache_key(COMMIT, IMAGE + "x", TARGETS))
+        self.assertNotEqual(base, artifact.cache_key(COMMIT, IMAGE, ["core"]))
+
+    def test_the_cache_layout_is_content_addressed(self):
+        key = artifact.cache_key(COMMIT, IMAGE, TARGETS)
+        self.assertEqual(artifact.cache_path("runs", key),
+                         os.path.join("runs", "build-cache", key))
+
+
+class DockerArgvTest(unittest.TestCase):
+    def spec(self, **overrides):
+        values = dict(
+            image=IMAGE,
+            command=["bash", "/lane/main_lane_container.sh"],
+            mounts=[("/host/repo", "/workspace", False),
+                    ("/host/cvtest", "/cvtest", True)],
+            env={"SUITE": "ltp:fsx", "SKIP_BUILD": "1"},
+            privileged=True,
+            fuse=True,
+            timeout=600,
+            name="cvtest-abcd-ltp-fsx",
+        )
+        values.update(overrides)
+        return JobSpec(**values)
+
+    def test_argv_mirrors_the_phase_one_container_flags(self):
+        argv = docker.argv(self.spec())
+        self.assertEqual(argv[:5], ["timeout", "--signal=TERM", "--kill-after=30s",
+                                    "600", "docker"])
+        self.assertEqual(argv[argv.index("--name") + 1], "cvtest-abcd-ltp-fsx")
+        self.assertIn("--privileged", argv)
+        self.assertEqual(argv[argv.index("--device") + 1], "/dev/fuse")
+        sysctls = [argv[index + 1] for index, item in enumerate(argv)
+                   if item == "--sysctl"]
+        self.assertEqual(sysctls, [
+            "net.ipv6.conf.all.disable_ipv6=1",
+            "net.ipv6.conf.default.disable_ipv6=1",
+            "net.ipv6.conf.lo.disable_ipv6=1"])
+        mounts = [argv[index + 1] for index, item in enumerate(argv) if item == "-v"]
+        self.assertEqual(mounts, ["/host/repo:/workspace", "/host/cvtest:/cvtest:ro"])
+        envs = [argv[index + 1] for index, item in enumerate(argv) if item == "-e"]
+        self.assertEqual(envs, ["SKIP_BUILD=1", "SUITE=ltp:fsx"])
+        workdir = argv.index("-w")
+        self.assertEqual(argv[workdir + 1], "/workspace")
+        self.assertEqual(argv[workdir + 2], IMAGE)
+        self.assertEqual(argv[workdir + 3:], ["bash", "/lane/main_lane_container.sh"])
+
+    def test_optional_flags_are_only_added_when_asked(self):
+        argv = docker.argv(self.spec(privileged=False, fuse=False, timeout=None))
+        self.assertNotIn("--privileged", argv)
+        self.assertNotIn("--device", argv)
+        self.assertNotEqual(argv[0], "timeout")
+        self.assertEqual(argv[0], "docker")
+
+
+class CliTest(unittest.TestCase):
+    def run_cli(self, *args, env=None):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "cvtest")] + list(args),
+            cwd=str(ROOT), capture_output=True, text=True, env=env)
+
+    def test_dry_run_accepts_a_runs_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = os.path.join(tmp, "plan.json")
+            Path(plan_path).write_text(
+                plan.dumps(make_plan(["ltp:fs_perms_simple"])), encoding="utf-8")
+            proc = self.run_cli("lane", "run", "--plan", plan_path,
+                                "--runs", os.path.join(tmp, "runs"), "--dry-run")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("wave 1: build", proc.stdout)
+        self.assertIn("wave 2: ltp:fs_perms_simple", proc.stdout)
+
+    def test_a_real_run_needs_a_repo_checkout(self):
+        env = dict(os.environ)
+        env.pop("REPO_DIR", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            plan_path = os.path.join(tmp, "plan.json")
+            Path(plan_path).write_text(
+                plan.dumps(make_plan(["ltp:fs_perms_simple"])), encoding="utf-8")
+            proc = self.run_cli("lane", "run", "--plan", plan_path,
+                                "--runs", os.path.join(tmp, "runs"), env=env)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("REPO_DIR", proc.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

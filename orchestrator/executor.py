@@ -1,0 +1,321 @@
+"""Execute a validated lane plan: build once, reuse the artifact, run waves.
+
+M1 keeps the phase 1 container in place: `lanes/main_lane_container.sh` builds
+and deploys one suite. The executor only changes how it is driven:
+
+* one build job per lane produces `build/dist`, which is published to the
+  content-addressed cache (`orchestrator/artifact.py`);
+* every other job gets a private writable copy of the cached dist mounted at
+  `/workspace/build/dist` and runs with `SKIP_BUILD=1`;
+* jobs run wave by wave with the plan's concurrency and module caps;
+* one failing job does not stop the rest, and `lane.json` records every job.
+"""
+
+import json
+import os
+import re
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+
+from orchestrator import artifact, lane, plan as lane_plan, scheduler
+from orchestrator.backends.base import JobSpec
+
+GREEN = lane.GREEN
+# cvdeploy writes `passed` in run.json v3; the lane contract calls that
+# `completed`. Normalizing here keeps lane.py frozen and lane.json in the
+# vocabulary the docs and the exit-code rule use.
+RUN_STATUS = {"passed": "completed"}
+SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+class ExecutorError(Exception):
+    pass
+
+
+def exit_code(lane_doc):
+    """0 for a green lane, 1 for anything else (usage errors are the CLI's)."""
+    return 0 if lane_doc.get("status") in GREEN else 1
+
+
+def _safe(value):
+    return SAFE_RE.sub("-", value).strip("-")
+
+
+def _dirty(repo):
+    try:
+        proc = subprocess.run(
+            ["git", "-C", repo, "status", "--porcelain", "-uno"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )
+    except OSError:
+        return False
+    return proc.returncode == 0 and bool(proc.stdout.strip())
+
+
+def _rollup(jobs):
+    statuses = [job["status"] for job in jobs]
+    if not statuses:
+        return "empty"
+    if all(status in GREEN for status in statuses):
+        return "known_failures" if "known_failures" in statuses else "completed"
+    return "failed"
+
+
+class Executor:
+    def __init__(self, plan, root, backend, repo, cvtest, version,
+                 lanes=None, log=None):
+        self.plan = plan
+        self.root = os.path.abspath(str(root))
+        self.backend = backend
+        self.repo = os.path.abspath(str(repo))
+        self.cvtest = str(cvtest)
+        self.version = version
+        self.lanes = str(lanes) if lanes else os.path.join(str(cvtest), "lanes")
+        self.log = log or (lambda message: print(message, flush=True))
+        self.jobs = {job["id"]: job for job in plan["jobs"]}
+        self.results = {}
+        self.cache_dir = None
+        self.cache_hit = False
+        self.dirty = False
+        self.name_prefix = lane_plan.digest(plan)[:8]
+
+    def run(self):
+        for job in self.plan["jobs"]:
+            if not self._image(job):
+                raise ExecutorError(
+                    "plan has no image for job %r; rebuild it with --image"
+                    % job["id"])
+        if not os.path.isdir(self.repo):
+            raise ExecutorError("repo directory does not exist: %s" % self.repo)
+        commit = self.plan["revision"]["commit"]
+        build = self.jobs["build"]
+        self.build_key = artifact.cache_key(
+            commit, self._image(build), build.get("targets") or [])
+        self.cache_dir = artifact.cache_path(self.root, self.build_key)
+        self.dirty = _dirty(self.repo)
+        os.makedirs(self.root, exist_ok=True)
+        self.log("[cvtest] build cache %s" % self.build_key[:12])
+        for index, batch in enumerate(scheduler.waves(self.plan), 1):
+            self.log("[cvtest] wave %d: %s" % (index, " ".join(batch)))
+            self._run_batch(batch)
+        return self._write_lane()
+
+    # -- scheduling -----------------------------------------------------
+
+    def _run_batch(self, batch):
+        workers = max(1, min(len(batch), self.plan.get("concurrency", 1)))
+        if workers == 1:
+            for job_id in batch:
+                self._run_job(job_id)
+            return
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(self._run_job, batch))
+
+    def _run_job(self, job_id):
+        job = self.jobs[job_id]
+        try:
+            if job["kind"] == "build":
+                self._run_build(job)
+            else:
+                self._run_suite(job)
+        except (ExecutorError, OSError) as exc:
+            self._record(job_id, "failed", str(exc))
+            self.log("[cvtest] %s: %s" % (job_id, exc))
+
+    # -- jobs -----------------------------------------------------------
+
+    def _run_build(self, job):
+        if artifact.is_hit(self.cache_dir):
+            self.cache_hit = True
+            self._record("build", "completed", cached=True)
+            self.log("[cvtest] build: cache hit, no container")
+            return
+        image = self._image(job)
+        targets = sorted(job.get("targets") or [])
+        command = "make build"
+        if targets:
+            command += " ARGS='%s'" % " ".join("-p %s" % target for target in targets)
+        log_path = os.path.join(self._job_dir(job), "work", "build.log")
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        spec = JobSpec(
+            image=image,
+            command=["bash", "-lc", command],
+            mounts=[(self.repo, "/workspace", False)],
+            privileged=False,
+            fuse=False,
+            timeout=int(job["budget"]),
+            name=self._name(job),
+        )
+        result = self.backend.run(spec, log_path=log_path)
+        if result.timed_out:
+            raise ExecutorError("build container timed out after %ds" % int(job["budget"]))
+        if result.exit != 0:
+            raise ExecutorError("build container exited %s" % result.exit)
+        src = os.path.join(self.repo, "build", "dist")
+        if not os.path.isdir(src):
+            raise ExecutorError("build produced no %s" % src)
+        artifact.publish(src, self.cache_dir)
+        artifact.write_meta(self.cache_dir, {
+            "schema_version": artifact.SCHEMA_VERSION,
+            "commit": self.plan["revision"]["commit"],
+            "image": image,
+            "targets": targets,
+            "dirty": self.dirty,
+        })
+        self.cache_hit = True
+        self._record("build", "completed", cached=False)
+        self.log("[cvtest] build: published %s" % self.cache_dir)
+
+    def _run_suite(self, job):
+        # Suite, test and perf jobs share the phase 1 container entry point for
+        # now: it deploys the cluster and runs one suite. Module-specific
+        # runners replace it in M2; until then only ltp suites are meaningful.
+        if not self.cache_hit:
+            raise ExecutorError("no cached build artifact; the build job did not complete")
+        job_dir = self._job_dir(job)
+        dist = os.path.join(job_dir, "dist")
+        artifact.materialize(self.cache_dir, dist)
+        work = os.path.join(job_dir, "work")
+        os.makedirs(work, exist_ok=True)
+        self._write_manifest(job, os.path.join(work, "manifest.json"))
+        safe_id = _safe(job["id"])
+        budget = int(job["budget"])
+        spec = JobSpec(
+            image=self._image(job),
+            command=["bash", "/lane/main_lane_container.sh"],
+            mounts=[
+                (self.repo, "/workspace", False),
+                (self.cvtest, "/cvtest", True),
+                (self.lanes, "/lane", True),
+                (job_dir, "/runs", False),
+                (dist, "/workspace/build/dist", False),
+            ],
+            env={
+                "MANIFEST": "/runs/work/manifest.json",
+                "RUNS_DIR": "/runs",
+                "RUN_ID": safe_id,
+                "LANE_NAME": "phase2-lane",
+                "SUITE": job["id"],
+                "SUITE_BUDGET": str(budget),
+                "CONTAINER_BUDGET": str(budget),
+                "EXPECTED_COMMIT": self.plan["revision"]["commit"],
+                "EXPECTED_VERSION": self.version,
+                # The artifact came from the build job; never rebuild here.
+                "SKIP_BUILD": "1",
+                "KEEP_CLUSTER": "0",
+                "RUN_NEXTEST": "0",
+                "RUN_PERF": "0",
+                "IMAGE": self._image(job),
+                "HOST_UID": str(os.getuid()),
+                "HOST_GID": str(os.getgid()),
+            },
+            privileged=True,
+            fuse=bool(job.get("deploy")),
+            timeout=budget,
+            name=self._name(job),
+        )
+        result = self.backend.run(spec, log_path=os.path.join(work, "job.log"))
+        if self._run_json(job_dir, safe_id) is not None:
+            return
+        detail = "exited %s" % result.exit
+        if result.timed_out:
+            detail = "timed out"
+        if result.oom:
+            detail += "; container was OOMKilled"
+        raise ExecutorError("container %s without run.json" % detail)
+
+    def _write_manifest(self, job, path):
+        # Reuse the phase 1 manifest so cvdeploy sees the same shape it always
+        # has; the executor only fills in where the artifact came from.
+        from lanes import main_lane
+        try:
+            data = main_lane.build_manifest(
+                {"instance": "m1-lane", "image": self._image(job)},
+                self.plan["revision"]["commit"], self.version, "unknown")
+        except main_lane.LaneError as exc:
+            raise ExecutorError(str(exc))
+        data["build"]["dirty"] = self.dirty
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2)
+            handle.write("\n")
+        os.replace(tmp, path)
+
+    # -- evidence -------------------------------------------------------
+
+    def _run_json(self, job_dir, safe_id):
+        for path in (os.path.join(job_dir, safe_id, "run.json"),
+                     os.path.join(job_dir, "build-failure", "run.json")):
+            if os.path.isfile(path):
+                return path
+        return None
+
+    def _write_lane(self):
+        entries = []
+        for job in self.plan["jobs"]:
+            if job["kind"] == "build":
+                continue
+            path = self._run_json(self._job_dir(job), _safe(job["id"]))
+            if path:
+                entries.append((job["id"], path))
+        jobs = []
+        if entries:
+            # lane.aggregate keeps the input order, so names are re-attached
+            # from the plan instead of guessed from the evidence directory.
+            try:
+                aggregated = lane.aggregate([path for _job_id, path in entries])
+            except (OSError, ValueError) as exc:
+                raise ExecutorError("cannot aggregate run.json evidence: %s" % exc)
+            for (job_id, _path), job in zip(entries, aggregated["jobs"]):
+                job["name"] = job_id
+                job["status"] = RUN_STATUS.get(job["status"], job["status"])
+                jobs.append(job)
+        covered = {job["name"] for job in jobs}
+        for job in self.plan["jobs"]:
+            if job["id"] in covered:
+                continue
+            record = self.results.get(job["id"], {
+                "status": "failed", "reason": "not run"})
+            entry = {"name": job["id"], "status": record["status"]}
+            for key in ("reason", "cached"):
+                if key in record:
+                    entry[key] = record[key]
+            jobs.append(entry)
+        jobs.sort(key=lambda item: [
+            index for index, job in enumerate(self.plan["jobs"])
+            if job["id"] == item["name"]][0])
+        document = {
+            "schema_version": lane.SCHEMA_VERSION,
+            "status": _rollup(jobs),
+            "jobs": jobs,
+        }
+        path = os.path.join(self.root, "lane.json")
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(document, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp, path)
+        self.log("[cvtest] lane %s jobs=%d (%s)"
+                 % (document["status"], len(jobs), path))
+        return document
+
+    # -- helpers --------------------------------------------------------
+
+    def _record(self, job_id, status, reason=None, cached=None):
+        record = {"status": status}
+        if reason:
+            record["reason"] = reason
+        if cached is not None:
+            record["cached"] = cached
+        self.results[job_id] = record
+
+    def _image(self, job):
+        return job.get("image") or self.plan.get("image")
+
+    def _job_dir(self, job):
+        # The job id is the directory name so evidence maps back to the plan
+        # without a lookup; only the container name and RUN_ID need sanitizing.
+        return os.path.join(self.root, "jobs", job["id"])
+
+    def _name(self, job):
+        return "cvtest-%s-%s" % (self.name_prefix, _safe(job["id"]))

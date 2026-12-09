@@ -61,25 +61,31 @@ if [[ -n "${BUILD_VERSION:-}" ]]; then
   exit 1
 fi
 
-# Build only what deploy and the FUSE suite need. Full `make build` runs
-# `npm install` in curvine-web/webui, rewriting package-lock.json and leaving
-# the checkout dirty for the next run.
-set +e
-make build ARGS='-p core -p fuse' 2>&1 | tee "$work/build.log"
-build_rc=${PIPESTATUS[0]}
-set -e
-if [[ "$build_rc" -ne 0 ]]; then
-  record_failure build_failed "make build exited $build_rc" "$build_rc"
-  exit 1
-fi
+if [[ "${SKIP_BUILD:-0}" == "1" ]]; then
+  # Phase 2: the lane built once and mounted a private copy of the cached
+  # artifact; only its provenance is checked below.
+  echo "lane: SKIP_BUILD=1, using the mounted build/dist" >&2
+else
+  # Build only what deploy and the FUSE suite need. Full `make build` runs
+  # `npm install` in curvine-web/webui, rewriting package-lock.json and leaving
+  # the checkout dirty for the next run.
+  set +e
+  make build ARGS='-p core -p fuse' 2>&1 | tee "$work/build.log"
+  build_rc=${PIPESTATUS[0]}
+  set -e
+  if [[ "$build_rc" -ne 0 ]]; then
+    record_failure build_failed "make build exited $build_rc" "$build_rc"
+    exit 1
+  fi
 
-if [[ -n "$(git status --porcelain -uno)" ]]; then
-  record_failure build_failed "make build modified tracked files" 0
-  exit 1
+  if [[ -n "$(git status --porcelain -uno)" ]]; then
+    record_failure build_failed "make build modified tracked files" 0
+    exit 1
+  fi
 fi
 
 if [[ ! -f "$build_version" ]]; then
-  record_failure build_dir_missing "missing $build_version after make build" 0
+  record_failure build_dir_missing "missing $build_version in the build dist" 0
   exit 1
 fi
 
