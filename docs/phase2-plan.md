@@ -168,6 +168,9 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
 - suite job 的 id 就是 `tool:name`，必须由所选模块声明；nextest/perf 各一个 job；
 - `concurrency` 取 1..32；同一模块同批容器数受该 job 的 `max_parallel` 限制；
 - `revision.commit` 必须是 40 位小写十六进制；plan 字节稳定，digest 可复算；
+- `image` 可缺省（只生成/检查 plan），但真正拉起容器时必须是 digest：
+  `<ref>@sha256:<64 hex>` 或 `sha256:<64 hex>`；tag 在校验期即被拒绝
+  （cvdeploy 的 manifest 契约）；
 - `lane run --dry-run` 只输出启动波次，真正拉起容器在 M1；
 - 校验与调度在 `orchestrator/`，单测 `tests/test_orchestrator.py`；旧
   `cvtest run`、`main_lane.py` 与 workflow 均未改动。
@@ -199,9 +202,22 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
   副本并以 `SKIP_BUILD=1` 起容器；wave 并发受 `concurrency` 与模块
   `max_parallel` 约束；单 job 失败不终止其他 job；`run.json` 的 `passed`
   归一为 `completed` 写入 `lane.json`。未接 runner 的模块（nextest/perf）在
-  M2 runner 到位前显式失败，不会伪装成跳过/通过。**待办**：本机真实 docker
-  跑通一次单 suite 与 nightly（需 root + FUSE）；`--memory`/`--cpus` 与
-  Step Summary 尚未做。
+  M2 runner 到位前显式失败，不会伪装成跳过/通过。
+  **本机真实验收（2026-12-09，`curvine/curvine-tests` 本地镜像 +
+  `/data/curvine-smoke@dec55ca3`）**：单 suite `ltp:fs_perms_simple`
+  18/18 通过（部署 57ms、readiness 33.6s、suite 0.3s）；双 suite 并发
+  `fs_perms_simple` 18/18 + `fs_bind` 95/95 同时段完成，二者 `run.json`
+  独立、缓存副本未被改写；第二次运行 `build` 缓存命中、不起容器。
+  **这一轮暴露并修复的契约缺口**：job 目录含 `:` 导致 `docker -v` 解析失败；
+  容器 Python 缓冲导致失败日志为空；镜像缺 `ip` 时 `dnf` 无上限挂起
+  （现每包管理器 30s）；build 容器以 root 跑 `make build` 未设
+  `safe.directory`，产物 `commit=unknown`（并在缓存命中时校验
+  `package_version`/commit）；重跑复用上一轮 `run.json` 造成假绿
+  （现每次先清证据）；`SKIP_BUILD` 下仍探测 `rustc -Vv` 导致每容器重装
+  rustup（现记 `prebuilt`）；cvdeploy 要求 digest，plan 校验已提前拦截 tag。
+  **待办**：nightly 11-job 全量实跑；`--memory`/`--cpus` 与 Step Summary；
+  `lane run` 期间不要编辑宿主机挂载的 `/lane` 脚本（bash 会读到改动后的
+  文件，后续可改为按 plan 快照脚本）。
 
 ### M2 工具模块扩展
 
