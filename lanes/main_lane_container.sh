@@ -87,9 +87,11 @@ while [ "$attempt" -lt 3 ]; do
     exit 1
   fi
   attempt=$((attempt + 1))
-  echo "mount.fuse.curvine: fuse exited before mounting $2 (attempt $attempt)" >&2
+  # check captures the helper's stderr into the test's output, so a retry
+  # that succeeds must stay quiet; only total failure explains itself.
   [ "$attempt" -lt 3 ] && sleep 1
 done
+echo "mount.fuse.curvine: fuse exited before mounting $2" >&2
 cat "$log" >&2
 exit 1
 HELPER
