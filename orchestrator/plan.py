@@ -42,9 +42,12 @@ def build_plan(registry, modules, suites=None, commit="", repo="",
     for name in names:
         module = registry[name]
         job_image = module.get("image") or image
+        # Module parameters travel with the job so the executor never guesses
+        # a profile or feature set; absent params stay out of the job.
+        job_params = dict(module.get("params") or {})
         if module["kind"] == "suite":
             for suite in chosen[name]:
-                jobs.append({
+                job = {
                     "id": suite,
                     "kind": "suite",
                     "module": name,
@@ -53,9 +56,12 @@ def build_plan(registry, modules, suites=None, commit="", repo="",
                     "budget": registry_mod.suite_budget(module, suite),
                     "max_parallel": module["max_parallel"],
                     "image": job_image,
-                })
+                }
+                if job_params:
+                    job["params"] = job_params
+                jobs.append(job)
         else:
-            jobs.append({
+            job = {
                 "id": name,
                 "kind": module["kind"],
                 "module": name,
@@ -64,7 +70,10 @@ def build_plan(registry, modules, suites=None, commit="", repo="",
                 "budget": module["budget"],
                 "max_parallel": module["max_parallel"],
                 "image": job_image,
-            })
+            }
+            if job_params:
+                job["params"] = job_params
+            jobs.append(job)
     revision = {"commit": commit}
     if repo:
         revision["repo"] = repo
@@ -214,6 +223,18 @@ def validate(data, registry=None):
                 bad("%s.image must be a non-empty string or null" % label)
             elif not IMAGE_RE.match(job_image):
                 bad("%s.image must be pinned by sha256 digest" % label)
+        job_params = job.get("params")
+        if job_params is not None:
+            if not isinstance(job_params, dict):
+                bad("%s.params must be an object" % label)
+            else:
+                for key, value in job_params.items():
+                    if not (isinstance(key, str)
+                            and registry_mod.PARAM_KEY_RE.match(key)):
+                        bad("%s.params key %r is invalid" % (label, key))
+                    if not (isinstance(value, str) and value):
+                        bad("%s.params[%r] must be a non-empty string"
+                            % (label, key))
         depends_on = job.get("depends_on")
         if not (isinstance(depends_on, list)
                 and all(isinstance(dep, str) for dep in depends_on)):

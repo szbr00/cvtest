@@ -342,10 +342,27 @@ class ExecutorTest(unittest.TestCase):
         self.assertFalse(spec.privileged)
         self.assertFalse(spec.fuse)
         self.assertEqual(spec.env["RUN_ID"], "nextest")
+        self.assertEqual(spec.env["NEXTEST_PROFILE"], "ci-no-ufs")
+        self.assertEqual(spec.env["NEXTEST_FEATURES"],
+                         "curvine-server/fault-injection")
         self.assertEqual(spec.env["KNOWN_FAILURES"],
                          "/cvtest/config/known-failures.txt")
         jobs = {job["name"]: job for job in lane_doc["jobs"]}
         self.assertEqual(jobs["nextest"]["status"], "completed")
+
+    def test_plan_params_reach_the_container_environment(self):
+        # A plan can pin a different nextest profile without touching the
+        # executor, which is what moving params into the plan contract buys.
+        self.seed_cache(targets=["core"])
+        plan_doc = plan.build_plan(
+            REGISTRY, ["nextest"], [], COMMIT, image=IMAGE, concurrency=2)
+        plan_doc["jobs"][1]["params"] = {
+            "profile": "ci-custom", "features": "curvine-server/etcd"}
+        backend = FakeBackend()
+        self.run_plan(plan_doc, backend)
+        spec = backend.specs[0]
+        self.assertEqual(spec.env["NEXTEST_PROFILE"], "ci-custom")
+        self.assertEqual(spec.env["NEXTEST_FEATURES"], "curvine-server/etcd")
 
     def test_curvine_ci_runs_the_gates_in_its_own_container(self):
         # fmt/clippy gate the checkout; they need neither a cluster nor the
@@ -363,6 +380,7 @@ class ExecutorTest(unittest.TestCase):
         self.assertFalse(spec.fuse)
         self.assertEqual(spec.env["RUN_ID"], "curvine-ci")
         self.assertEqual(spec.env["CI_GATE_TIMEOUT"], "3300")
+        self.assertEqual(spec.env["CI_JOBS"], "4")
         jobs = {job["name"]: job for job in lane_doc["jobs"]}
         self.assertEqual(jobs["curvine-ci"]["status"], "completed")
 

@@ -13,6 +13,7 @@ SCHEMA_VERSION = 1
 KINDS = ("suite", "test", "perf")
 MODULE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
 SUITE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}:[a-z0-9][a-z0-9._-]{0,63}$")
+PARAM_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
 
 class ContractError(Exception):
@@ -57,6 +58,15 @@ def load_module(path):
              and not isinstance(data["max_parallel"], bool)
              and data["max_parallel"] > 0,
              "%s: max_parallel must be a positive integer" % path)
+    params = data.get("params", {})
+    _require(isinstance(params, dict), "%s: params must be an object" % path)
+    for key, value in params.items():
+        _require(isinstance(key, str) and PARAM_KEY_RE.match(key),
+                 "%s: invalid params key %r" % (path, key))
+        # Strings only: params end up as container environment values, and a
+        # nested or typed value would be silently stringified at the edge.
+        _require(isinstance(value, str) and value,
+                 "%s: params[%r] must be a non-empty string" % (path, key))
     if data["kind"] == "suite":
         suites = data.get("suites")
         _require(isinstance(suites, list) and suites,

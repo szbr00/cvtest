@@ -4,7 +4,13 @@
   "kind": "test",
   "runner": "cargo-nextest",
   "deploy": false,
-  "build": ["core"],
+  "build": [
+    "core"
+  ],
+  "params": {
+    "profile": "ci-no-ufs",
+    "features": "curvine-server/fault-injection"
+  },
   "budget": 7200,
   "max_parallel": 1
 }

@@ -265,9 +265,14 @@ class Executor:
         safe_id = _safe(job["id"])
         shutil.rmtree(os.path.join(job_dir, safe_id), ignore_errors=True)
         budget = int(job["budget"])
-        profile = os.environ.get("CVTEST_NEXTEST_PROFILE", "ci-no-ufs")
-        features = os.environ.get(
-            "CVTEST_NEXTEST_FEATURES", "curvine-server/fault-injection")
+        # Plan params are authoritative; the CVTEST_* variables stay as a local
+        # escape hatch for a one-off run without regenerating the plan.
+        params = job.get("params") or {}
+        profile = (os.environ.get("CVTEST_NEXTEST_PROFILE")
+                   or params.get("profile") or "ci-no-ufs")
+        features = (os.environ.get("CVTEST_NEXTEST_FEATURES")
+                    or params.get("features")
+                    or "curvine-server/fault-injection")
         spec = JobSpec(
             image=self._image(job),
             command=["bash", "/lane/nextest_container.sh"],
@@ -318,6 +323,7 @@ class Executor:
         safe_id = _safe(job["id"])
         shutil.rmtree(os.path.join(job_dir, safe_id), ignore_errors=True)
         budget = int(job["budget"])
+        params = job.get("params") or {}
         spec = JobSpec(
             image=self._image(job),
             command=["bash", "/lane/curvine_ci_container.sh"],
@@ -332,7 +338,8 @@ class Executor:
                 "RUN_ID": safe_id,
                 "EXPECTED_COMMIT": self.plan["revision"]["commit"],
                 "EXPECTED_VERSION": self.version,
-                "CI_JOBS": os.environ.get("CVTEST_CI_JOBS", "4"),
+                "CI_JOBS": (os.environ.get("CVTEST_CI_JOBS")
+                            or params.get("jobs") or "4"),
                 # Keep one hung gate from spending the whole job budget; the
                 # outer container timeout still bounds the three gates.
                 "CI_GATE_TIMEOUT": str(max(budget - 300, 120)),

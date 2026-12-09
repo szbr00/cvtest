@@ -37,6 +37,17 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(job["budget"], 3600)
         self.assertEqual(plan.validate(data, REGISTRY), [])
 
+    def test_module_params_travel_with_the_job(self):
+        # The executor must not guess a profile: plan params carry it.
+        data = make_plan(("nextest", "curvine-ci"))
+        by_id = {job["id"]: job for job in data["jobs"]}
+        self.assertEqual(by_id["nextest"]["params"],
+                         {"profile": "ci-no-ufs",
+                          "features": "curvine-server/fault-injection"})
+        self.assertEqual(by_id["curvine-ci"]["params"], {"jobs": "4"})
+        self.assertNotIn("params", by_id["build"])
+        self.assertEqual(plan.validate(data, REGISTRY), [])
+
     def test_ltp_suites_match_the_current_nightly_plan(self):
         self.assertEqual(REGISTRY["ltp"]["suites"], [
             "ltp:posix-cv-smoke", "ltp:fs_perms_simple", "ltp:fsx",
@@ -52,6 +63,18 @@ class RegistryTest(unittest.TestCase):
             path = os.path.join(tmp, "bad", "module.json")
             os.makedirs(os.path.dirname(path))
             Path(path).write_text('{"schema_version": 1}', encoding="utf-8")
+            with self.assertRaises(modules.ContractError):
+                modules.load_module(path)
+
+    def test_invalid_module_params_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "bad", "module.json")
+            os.makedirs(os.path.dirname(path))
+            Path(path).write_text(json.dumps({
+                "schema_version": 1, "module": "bad", "kind": "test",
+                "runner": "x", "deploy": False, "build": ["core"],
+                "params": {"jobs": 4}, "budget": 10, "max_parallel": 1}),
+                encoding="utf-8")
             with self.assertRaises(modules.ContractError):
                 modules.load_module(path)
 
@@ -199,6 +222,25 @@ class ValidateTest(unittest.TestCase):
             data["jobs"] = [job for job in data["jobs"]
                             if job.get("module") != "nextest"]
         self.assertTrue(self.errors(mutate))
+
+    def test_bad_job_params_are_rejected(self):
+        def bad_key(data):
+            nextest = [job for job in data["jobs"]
+                       if job["id"] == "nextest"][0]
+            nextest["params"] = {"Bad-Key": "x"}
+        self.assertTrue(self.errors(bad_key))
+
+        def bad_value(data):
+            nextest = [job for job in data["jobs"]
+                       if job["id"] == "nextest"][0]
+            nextest["params"] = {"profile": 4}
+        self.assertTrue(self.errors(bad_value))
+
+        def not_an_object(data):
+            nextest = [job for job in data["jobs"]
+                       if job["id"] == "nextest"][0]
+            nextest["params"] = ["profile"]
+        self.assertTrue(self.errors(not_an_object))
 
 
 class SchedulerTest(unittest.TestCase):

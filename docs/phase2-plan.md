@@ -78,8 +78,9 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
 ### 3.2 三个契约
 
 - **`plan.json`（输入）**：revision（public repo + commit）、模块与 suite 选择、
-  job DAG、每个 job 的预算、镜像、`max_parallel` 与并发上限。确定性产物：
-  同样输入字节一致，digest 标识一晚的工作。
+  job DAG、每个 job 的预算、镜像、`max_parallel`、模块参数（`params`，字符串
+  键值，如 nextest 的 profile/features、curvine-ci 的 jobs）与并发上限。
+  确定性产物：同样输入字节一致，digest 标识一晚的工作。
 - **`run.json` v3（不变）**：每个 suite 一个，容器内由 cvdeploy 写，保持现契约。
 - **`lane.json`（新增，聚合）**：
   `{"schema_version": 1, "status": "completed|known_failures|failed|empty",
@@ -350,10 +351,12 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      fmt 157 s、clippy 474 s、clippy-etcd 24 s，run.json 通过 schema 校验，
      suite 条目 3 条均 passed。clippy 的 C++ 依赖重编是首跑主要耗时，后续
      复用 `/workspace/target` 后显著下降。
-   - **待办**：nextest job 目前用 `ci-no-ufs`/fault-injection 默认 profile，
-     等 plan 契约能携带模块参数后再下沉到 plan；容器内 cargo
-     registry/rustup 工具链无宿主缓存卷，每个 job 冷启动都要重下（约 2–3
-     分钟、数百 MB），后续考虑挂共享缓存目录。
+   - **模块参数（2026-12-09）**：`module.json` 可声明字符串 `params`，plan 把
+     它们原样带进 job；executor 优先读 `job.params`（nextest 的
+     profile/features、curvine-ci 的 jobs），`CVTEST_*` 环境变量只作本地
+     一次性覆盖。plan 校验参数键名与值类型，坏值在 plan 阶段拒绝。
+   - **待办**：容器内 cargo registry/rustup 工具链无宿主缓存卷，每个 job
+     冷启动都要重下（约 2–3 分钟、数百 MB），后续考虑挂共享缓存目录。
 5. **验收**：每个模块可单独运行并可按需并入 nightly；报告按 `tool` 分组；
    known-failure 基线支持 per-tool。
 
