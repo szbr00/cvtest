@@ -215,6 +215,9 @@ class Executor:
                 "RUN_NEXTEST": "0",
                 "RUN_PERF": "0",
                 "IMAGE": self._image(job),
+                # docker run gives the container a pipe, so python block-buffers
+                # and a killed container loses everything it would have said.
+                "PYTHONUNBUFFERED": "1",
                 "HOST_UID": str(os.getuid()),
                 "HOST_GID": str(os.getgid()),
             },
