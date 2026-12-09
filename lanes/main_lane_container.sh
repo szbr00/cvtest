@@ -21,9 +21,10 @@ for minor in 0 1 2 3 4 5 6 7; do
   [[ -e "/dev/loop$minor" ]] || mknod "/dev/loop$minor" b 7 "$minor" 2>/dev/null || true
 done
 if ! command -v ip >/dev/null 2>&1; then
-  dnf -y -q install iproute >/dev/null 2>&1 \
-    || microdnf -y install iproute >/dev/null 2>&1 \
-    || yum -y -q install iproute >/dev/null 2>&1 \
+  # A repo that hangs must not eat the suite budget: bound every attempt.
+  timeout 90 dnf -y -q install iproute >/dev/null 2>&1 \
+    || timeout 90 microdnf -y install iproute >/dev/null 2>&1 \
+    || timeout 90 yum -y -q install iproute >/dev/null 2>&1 \
     || echo "lane: iproute2 unavailable; net tests will fail on setup" >&2
 fi
 
