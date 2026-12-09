@@ -1,0 +1,94 @@
+# 第一阶段状态：容器化自动化测试链路
+
+> 状态日期：2026-12-09。仓库 `/data/cvtest-migrate`，分支
+> `feat/gha-container-lane`。开发与交付验证均在 fork `szbr00/cvtest`，
+> 暂不向 `CurvineIO/cvtest` 推送。
+
+## 1. 阶段结论
+
+第一阶段目标（容器化自动化测试链路打通）已达成，可以初步交付：
+
+- 一条 nightly workflow 在托管 `ubuntu-24.04` 上为每个 suite 启动一个特权
+  容器，完成限定构建、`build_dir` 部署、FUSE 挂载、一个 cvtest suite 和
+  teardown；首个容器追加 `cargo nextest` 与 report-only 性能 profile。
+- 每个 run 产出 schema v3 的 `run.json`、Step Summary 和 30 天 Actions
+  artifact；公开报告在 artifact 内生成，可通过 sanitized
+  `repository_dispatch` 发布到 `test-reports`。
+- 失败能分成“构建失败 / 部署失败 / suite 失败 / 源码测试新增回归 / known
+  基线”五类，退出码与归因一致。
+- 单测 411 个通过（1 个跳过），覆盖 cvdeploy 契约、lane、解析、报告和发布。
+
+## 2. 交付组成
+
+| 组件 | 位置 | 说明 |
+| --- | --- | --- |
+| 定时/手动入口 | `.github/workflows/container-nightly.yml` | 8-suite LTP 计划 + nextest + perf；workflow id 445012848 |
+| 宿主机半 | `lanes/main_lane.py` | docker run、预算、证据、产物上传、报告调度 |
+| 容器半 | `lanes/main_lane_container.sh` | 限定构建、cvdeploy、nextest、perf、teardown |
+| 部署契约 | `cvdeploy/` | manifest/cluster v1、run.json v3、证据整形、LTP 解析 |
+| lane 模块 | `lanes/nextest_merge.py`、`lanes/perf_merge.py`、`lanes/profiles/` | nextest 分类、性能合并、LTP/perf runner |
+| 套件定义 | `suites/ltp/runtest/`、`suites/ltp/exclusions/` | 恢复 LTP 已删除的 `io`/`fsx`；JuiceFS 排除集 + `host-gaps.txt` |
+| 契约 schema | `schemas/` | run v3、manifest/cluster v1（链侧维护） |
+| 报告工具 | `tools/render_public_report.py`、`tools/publish_public_report.py` | 脱敏渲染与发布（链侧维护，测试侧只消费） |
+| 基线 | `config/known-failures.txt` | nextest 已知失败 9 条；另有 2 条 stale 待清 |
+
+## 3. 最近验证
+
+| run | HEAD | 结果 | 要点 |
+| --- | --- | --- | --- |
+| 48017304397 | 修复前 | 7/8 | syscalls 1097/76/79：kconfig 63、loop/cgroup、iproute2、execvp 都是环境缺口 |
+| 48041264076 | `1ea0b0c` | 7/8 | syscalls 1147/5/100；nextest 4020 中 4011 过、9 known、0 new、2 stale；perf 仍为空（`dist/bin/curvine-cli` ENOENT） |
+| 48204414956 | `2c54ee7` | 进行中 | 验证 perf 路径修复、host-gaps 排除、报告取句修复；预期 syscalls 只剩 `setxattr03` |
+
+48041264076 的 NO-GO 报告已按 sanitized dispatch 发布并可在 Pages 预览：
+`https://szbr00.github.io/test-reports/reports/2026-12-08-container-lane/`。
+
+剩余 5 个 syscalls 失败的性质：
+
+| 用例 | 原因 | 处置 |
+| --- | --- | --- |
+| `landlock08`、`recvmsg02` | lane 刻意禁用 IPv6（保证 localhost → 127.0.0.1），`::1` 不可用 | 已加入 `suites/ltp/exclusions/host-gaps.txt` |
+| `ioctl_pidfd05`、`ioctl_pidfd06` | 运行内核拒绝 LTP 20250930 的 `PIDFD_GET_INFO` 短结构（ENOTTY / EREMOTE） | 同上 |
+| `setxattr03` | FUSE 未实现 `FS_IOC_SETFLAGS`（immutable），返回 ENOTTY | **保留可见**，是真实能力缺口，待定性 |
+
+## 4. 已知缺口与风险
+
+1. `setxattr03` 尚未定性：排除（本 lane 不覆盖 chattr）或作为 curvine FUSE
+   缺陷进入排期，需要测试侧与产品侧共同决定。
+2. perf 表格修复（`dist/lib` 解析）只经过单测，端到端验证在 48204414956。
+3. `config/known-failures.txt` 有 2 条 stale（`test_coalesced_add_block...`、
+   `test_raft_consensus_and_state_synchronization...`），确认后应清除。
+4. Phase 0（冻结基线 tag）与 Phase 6（托管 runner 连续 2–3 个窗口观察）未执行；
+   自动发布开关 `PUBLISH_TEST_REPORTS` 未启用。
+5. 报告取句修复只影响后续报告，已发布的 2026-12-08 页面仍是旧 key error 文本。
+6. 共享工作树风险：本地分支比 fork 多出 `b9a113d feat(lane): attribute from a
+   local analysis file`（2026-12-09 09:24，非本人提交，未推送）。推送前先
+   `git log`/`git diff fork/...` 检查，避免覆盖他人工作。
+
+## 5. 不变约束
+
+- 只在 fork 开发与验证，不向主仓库推送。
+- 不直接向 `test-reports` 写文件，只经 `tools/publish_public_report.py` 的
+  sanitized `repository_dispatch`。
+- 公开报告仅英文、仅结果、严格脱敏；凭据手工配置，不进入会话或磁盘。
+- 自托管 runner 只作为会话前台进程，不做 systemd/持久化。
+
+## 6. 下一阶段建议
+
+1. 收 48204414956 结果：确认性能表非空、syscalls 只剩 `setxattr03`。
+2. 给 `setxattr03` 定性并处理；随后冻结 nextest 基线并清 stale。
+3. 执行 Phase 0 tag 与 Phase 6 连续窗口观察，再打开自动发布开关。
+4. 新阶段目标候选：xfstests/cvbench 接入、container lane 与 full-chain 收敛、
+   性能基线冻结与回归阈值。
+
+## 7. 常用命令
+
+```bash
+cd /data/cvtest-migrate
+./tests/run.sh
+
+# 手动触发全量（fork，非默认分支必须走 API）
+gh api --method POST \
+  repos/szbr00/cvtest/actions/workflows/445012848/dispatches \
+  -f ref=feat/gha-container-lane
+```

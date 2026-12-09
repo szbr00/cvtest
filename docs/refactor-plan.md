@@ -6,12 +6,9 @@
 > 分工：Phase 0–4、6 由重构负责人执行；Phase 5（公开测试报告）由 Qoder
 > 单独落地。两边通过第 7 节的接口解耦。
 
-> **实现状态（2026-12-08）**：Phase 1–5 的代码已在 `feat/gha-container-lane`
-> 工作树完成，尚未提交——run.json v3 写入/读取与真实 fixture、nextest 合并
-> 模块、host 命名 run_id、GHA action SHA 固定与 unit-tests job、Lane B 归档到
-> `legacy/`、公开报告接入 workflow。Phase 0 的冻结提交/tag 与 Phase 6（托管
-> runner 连续窗口观察）待重构负责人执行；Phase 5 的发布开关也待首轮校验后
-> 启用。
+> **实现状态（2026-12-09）**：Phase 1 已交付并初步验收，当前事实、验证证据和
+> 剩余缺口见 [phase1-status.md](phase1-status.md)。Phase 0 的冻结提交/tag 与
+> Phase 6（托管 runner 连续窗口观察）仍待执行；自动发布开关尚未启用。
 
 ## 1. 交付目标
 

@@ -10,6 +10,9 @@ Additional CI lanes will be added only after their contents and trigger policy
 have been validated.
 xfstests and CVbench are planned (see "Roadmap").
 
+The container lane (phase 1) is delivered; current state, evidence and open
+items live in [docs/phase1-status.md](docs/phase1-status.md).
+
 ## Layout
 
 ```
