@@ -347,6 +347,25 @@ class ExecutorTest(unittest.TestCase):
         jobs = {job["name"]: job for job in lane_doc["jobs"]}
         self.assertEqual(jobs["nextest"]["status"], "completed")
 
+    def test_curvine_ci_runs_the_gates_in_its_own_container(self):
+        # fmt/clippy gate the checkout; they need neither a cluster nor the
+        # build artifact, so the job runs non-privileged without FUSE.
+        self.seed_cache(targets=["core"])
+        plan_doc = plan.build_plan(
+            REGISTRY, ["curvine-ci"], [], COMMIT, image=IMAGE, concurrency=2)
+        backend = FakeBackend()
+        lane_doc = self.run_plan(plan_doc, backend)
+
+        self.assertEqual(backend.started, ["curvine-ci"])
+        spec = backend.specs[0]
+        self.assertEqual(spec.command, ["bash", "/lane/curvine_ci_container.sh"])
+        self.assertFalse(spec.privileged)
+        self.assertFalse(spec.fuse)
+        self.assertEqual(spec.env["RUN_ID"], "curvine-ci")
+        self.assertEqual(spec.env["CI_GATE_TIMEOUT"], "3300")
+        jobs = {job["name"]: job for job in lane_doc["jobs"]}
+        self.assertEqual(jobs["curvine-ci"]["status"], "completed")
+
     def test_xfstests_jobs_route_through_the_suite_container(self):
         # M2: the xfstests runner lives behind `cvtest run`, so the executor
         # hands its suite id to the same container entry point as LTP.

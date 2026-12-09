@@ -24,7 +24,18 @@ def make_plan(module_names=("ltp",), suites=None, **kwargs):
 class RegistryTest(unittest.TestCase):
     def test_the_phase_one_tools_and_phase_two_xfstests_are_registered(self):
         self.assertEqual(sorted(REGISTRY),
-                         ["ltp", "nextest", "perf", "xfstests"])
+                         ["curvine-ci", "ltp", "nextest", "perf", "xfstests"])
+
+    def test_curvine_ci_plans_one_cluster_free_test_job(self):
+        data = make_plan(("curvine-ci",))
+        self.assertEqual([job["id"] for job in data["jobs"]],
+                         ["build", "curvine-ci"])
+        self.assertEqual(data["jobs"][0]["targets"], ["core"])
+        job = data["jobs"][1]
+        self.assertEqual(job["kind"], "test")
+        self.assertFalse(job["deploy"])
+        self.assertEqual(job["budget"], 3600)
+        self.assertEqual(plan.validate(data, REGISTRY), [])
 
     def test_ltp_suites_match_the_current_nightly_plan(self):
         self.assertEqual(REGISTRY["ltp"]["suites"], [

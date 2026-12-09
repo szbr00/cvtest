@@ -334,10 +334,25 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      workspace 4020 个用例（4009 通过、11 个已知失败、0 新增），
      `run.json` 通过 schema 校验，状态 `known_failures`，lane 判绿；
      与第一阶段基线一致。构建与测试分属两个容器，验证了模块独立调度。
-   - **待办**：`fmt/clippy` 门禁尚未纳入；nextest job 目前用
-     `ci-no-ufs`/fault-injection 默认 profile，等 plan 契约能携带模块参数后
-     再下沉到 plan；首跑暴露的 `finished_at` 回填缺 `/cvtest` 路径，已改为
-     显式 `sys.path` 并加了脚本级测试。
+   - **fmt/clippy 门禁（2026-12-09）**：新增 `module: curvine-ci`（kind
+     `test`，无集群、非 privileged）。`lanes/curvine_ci_container.sh` 按上游
+     `build.yml` 跑三条命令：`cargo fmt --check`、workspace
+     `cargo clippy --all-targets`（`--deny=warnings`，与上游一致）、
+     `curvine-service-discovery --features etcd --tests` clippy；每条门禁独立
+     日志与退出码，`lanes/curvine_ci_merge.py` 各写一条
+     `curvine-ci:<gate>` suite 条目，任一失败即红并保留首条错误行。
+     两个 merge 型模块的 run.json 种子改为 `aborted`：容器中途被杀不会再
+     被 executor 当成一次干净的 passed。
+   - **本机实跑（2026-12-09，curvine-ci）**：冷容器（新装 1.98 工具链 +
+     crates 索引 + clippy 指纹下重编 librocksdb-sys）三条门禁 3/3 通过，
+     fmt 157 s、clippy 474 s、clippy-etcd 24 s，run.json 通过 schema 校验，
+     suite 条目 3 条均 passed。clippy 的 C++ 依赖重编是首跑主要耗时，后续
+     复用 `/workspace/target` 后显著下降。
+   - **待办**：nextest job 目前用 `ci-no-ufs`/fault-injection 默认 profile，
+     等 plan 契约能携带模块参数后再下沉到 plan；perf 的 run.json 仍是先铺
+     `passed`，被 kill 时存在同样的假绿口子，下一轮统一改成 `aborted` 种子；
+     容器内 cargo registry/rustup 工具链无宿主缓存卷，每个 job 冷启动都要
+     重下（约 2–3 分钟、数百 MB），后续考虑挂共享缓存目录。
 5. **验收**：每个模块可单独运行并可按需并入 nightly；报告按 `tool` 分组；
    known-failure 基线支持 per-tool。
 

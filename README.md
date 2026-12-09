@@ -20,7 +20,7 @@ deferred until the other chains work locally.
 ```
 cvtest                     # CLI entrypoint (python3, stdlib only)
 orchestrator/              # phase 2 plan/validate/schedule/aggregate (M0)
-modules/<tool>/module.json # phase 2 tool registry: ltp, nextest, perf
+modules/<tool>/module.json # phase 2 tool registry: ltp, nextest, perf, xfstests, curvine-ci
 cvdeploy/                  # P1 deploy lifecycle (manifest/cluster v1, run.json v3)
 schemas/                   # contract schemas: manifest/cluster v1, run v3
 docs/                      # contracts, container lane, phase 1 status, phase 2 plan
@@ -29,6 +29,8 @@ lanes/main_lane.py         # container lane, host half (checkout, docker, eviden
 lanes/main_lane_container.sh # container half (build, deploy, nextest, teardown)
 lanes/lane_common.py       # shared run.json lookup and exit-code mapping
 lanes/nextest_merge.py     # nextest classification merged into run.json
+lanes/curvine_ci_container.sh # fmt/clippy gates: one suite entry per gate
+lanes/curvine_ci_merge.py  # gate results merged into run.json
 legacy/                    # archived Lane B (runner, systemd unit/timer, env template)
 config/known-failures.txt  # nextest known-failure baseline for the container lane
 .github/workflows/container-nightly.yml # scheduled/dispatched container lane

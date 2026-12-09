@@ -185,6 +185,8 @@ class Executor:
         # gets its own container without a cluster.
         if job["module"] == "nextest":
             return self._run_nextest(job)
+        if job["module"] == "curvine-ci":
+            return self._run_curvine_ci(job)
         if job["module"] == "perf":
             return self._run_perf(job)
         if job["module"] not in ("ltp", "xfstests"):
@@ -286,6 +288,54 @@ class Executor:
                 # Leave the outer container time to report a timed-out run.
                 "NEXTEST_TIMEOUT": str(max(budget - 120, 60)),
                 "KNOWN_FAILURES": "/cvtest/config/known-failures.txt",
+                "IMAGE": self._image(job),
+                "PYTHONUNBUFFERED": "1",
+                "HOST_UID": str(os.getuid()),
+                "HOST_GID": str(os.getgid()),
+            },
+            privileged=False,
+            fuse=False,
+            timeout=budget,
+            name=self._name(job),
+        )
+        result = self.backend.run(spec, log_path=os.path.join(work, "job.log"))
+        if self._run_json(job_dir, safe_id) is not None:
+            return
+        detail = "exited %s" % result.exit
+        if result.timed_out:
+            detail = "timed out"
+        if result.oom:
+            detail += "; container was OOMKilled"
+        raise ExecutorError("container %s without run.json" % detail)
+
+    def _run_curvine_ci(self, job):
+        # fmt/clippy read the checkout and need no cluster, so this job takes
+        # the same cluster-free mounts as nextest. The gates run in one
+        # container; each keeps its own log and exit code.
+        job_dir = self._job_dir(job)
+        work = os.path.join(job_dir, "work")
+        os.makedirs(work, exist_ok=True)
+        safe_id = _safe(job["id"])
+        shutil.rmtree(os.path.join(job_dir, safe_id), ignore_errors=True)
+        budget = int(job["budget"])
+        spec = JobSpec(
+            image=self._image(job),
+            command=["bash", "/lane/curvine_ci_container.sh"],
+            mounts=[
+                (self.repo, "/workspace", False),
+                (self.cvtest, "/cvtest", True),
+                (self.lanes, "/lane", True),
+                (job_dir, "/runs", False),
+            ],
+            env={
+                "RUNS_DIR": "/runs",
+                "RUN_ID": safe_id,
+                "EXPECTED_COMMIT": self.plan["revision"]["commit"],
+                "EXPECTED_VERSION": self.version,
+                "CI_JOBS": os.environ.get("CVTEST_CI_JOBS", "4"),
+                # Keep one hung gate from spending the whole job budget; the
+                # outer container timeout still bounds the three gates.
+                "CI_GATE_TIMEOUT": str(max(budget - 300, 120)),
                 "IMAGE": self._image(job),
                 "PYTHONUNBUFFERED": "1",
                 "HOST_UID": str(os.getuid()),
