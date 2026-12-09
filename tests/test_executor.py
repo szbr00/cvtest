@@ -238,6 +238,52 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(jobs["build"]["status"], "failed")
         self.assertIn("no cached build artifact", jobs["ltp:fs_perms_simple"]["reason"])
 
+    def test_a_build_that_dirts_the_checkout_is_not_published(self):
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.repo)] + list(args),
+                           check=True, capture_output=True)
+
+        git("init", "-q")
+        (self.repo / "tracked.txt").write_text("clean\n", encoding="utf-8")
+        git("add", "tracked.txt")
+        git("-c", "user.email=t@example.com", "-c", "user.name=t",
+            "commit", "-qm", "seed")
+
+        def build_hook(spec):
+            dist = mount_host(spec, "/workspace") / "build" / "dist"
+            dist.mkdir(parents=True)
+            (dist / "build-version").write_text(
+                "commit=%s\n" % COMMIT[:7], encoding="utf-8")
+            (self.repo / "tracked.txt").write_text("dirty\n", encoding="utf-8")
+            return JobResult(exit=0)
+
+        backend = FakeBackend({"build": build_hook})
+        lane_doc = self.run_plan(make_plan(["ltp:fs_perms_simple"]), backend)
+        self.assertEqual(lane_doc["status"], "failed")
+        jobs = {job["name"]: job for job in lane_doc["jobs"]}
+        self.assertIn("modified tracked files", jobs["build"]["reason"])
+        cache = artifact.cache_path(
+            self.root, artifact.cache_key(COMMIT, IMAGE, TARGETS))
+        self.assertFalse(artifact.is_hit(cache))
+
+    def test_unwired_modules_fail_instead_of_faking_a_result(self):
+        # M1 only drives the LTP container; nextest/perf must not silently
+        # produce an empty suite result that reads as green.
+        self.seed_cache()
+        plan_doc = plan.build_plan(
+            REGISTRY, ["ltp", "nextest", "perf"], ["ltp:fs_perms_simple"],
+            COMMIT, image=IMAGE, concurrency=2)
+        backend = FakeBackend()
+        lane_doc = self.run_plan(plan_doc, backend)
+
+        self.assertEqual(backend.started, ["ltp:fs_perms_simple"])
+        self.assertEqual(lane_doc["status"], "failed")
+        jobs = {job["name"]: job for job in lane_doc["jobs"]}
+        for name in ("nextest", "perf"):
+            self.assertEqual(jobs[name]["status"], "failed")
+            self.assertIn("M2", jobs[name]["reason"])
+        self.assertEqual(jobs["ltp:fs_perms_simple"]["status"], "completed")
+
     def test_lane_json_aggregates_run_json_statuses(self):
         self.seed_cache()
         suites = ["ltp:fs_perms_simple", "ltp:fsx"]

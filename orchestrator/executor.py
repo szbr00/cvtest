@@ -151,6 +151,10 @@ class Executor:
             raise ExecutorError("build container timed out after %ds" % int(job["budget"]))
         if result.exit != 0:
             raise ExecutorError("build container exited %s" % result.exit)
+        # Phase 1 refused to hand out a dist when the build rewrote tracked
+        # files; without this check a dirty tree would be published as clean.
+        if _dirty(self.repo):
+            raise ExecutorError("build modified tracked files")
         src = os.path.join(self.repo, "build", "dist")
         if not os.path.isdir(src):
             raise ExecutorError("build produced no %s" % src)
@@ -170,6 +174,11 @@ class Executor:
         # Suite, test and perf jobs share the phase 1 container entry point for
         # now: it deploys the cluster and runs one suite. Module-specific
         # runners replace it in M2; until then only ltp suites are meaningful.
+        if job["module"] != "ltp":
+            # Fail loudly instead of feeding a module id to cvtest's LTP
+            # runner, which would surface as a confusing container error.
+            raise ExecutorError(
+                "%s runner is not wired yet (M2)" % job["module"])
         if not self.cache_hit:
             raise ExecutorError("no cached build artifact; the build job did not complete")
         job_dir = self._job_dir(job)
