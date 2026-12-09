@@ -335,5 +335,30 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("export TEST_FS_MOUNT_OPTS=-oallow_other", text)
 
 
+class InstallWiringTest(unittest.TestCase):
+    """The overlay image must ship the fuse patch: without the apply step the
+    suite silently aborts at init, so the wiring itself is under test."""
+
+    def setUp(self):
+        self.tools = ROOT / "tools" / "xfstests"
+
+    def test_installer_applies_the_fuse_patch_before_building(self):
+        script = (self.tools / "install-xfstests.sh").read_text(encoding="utf-8")
+        apply_at = script.index('git -C "$work/src" apply "$patch_file"')
+        self.assertLess(apply_at, script.index("make -j"))
+        self.assertIn("xfstests-fuse.patch", script)
+
+    def test_image_copies_the_patch_next_to_the_installer(self):
+        dockerfile = (self.tools / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("COPY tools/xfstests/xfstests-fuse.patch /tmp/xfstests-fuse.patch",
+                      dockerfile)
+
+    def test_patch_rewrites_common_rc(self):
+        patch = (self.tools / "xfstests-fuse.patch").read_text(encoding="utf-8")
+        self.assertIn("--- a/common/rc", patch)
+        self.assertIn("+++ b/common/rc", patch)
+        self.assertIn('findmnt -rncv -M "$mnt"', patch)
+
+
 if __name__ == "__main__":
     unittest.main()
