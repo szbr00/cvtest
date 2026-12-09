@@ -210,6 +210,16 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
 1. **xfstests**：固定上游版本；`modules/xfstests/` 提供安装/容器脚本；只启用
    FUSE 上可运行的 generic 组，内核模块/loop/procfs 类标签进排除集，沿用
    `suites/<tool>/` 约定与 known-failure 分类。
+   - **状态（2026-12-09）**：pin `v2026.12.07`
+     （commit `51346b3…`，已对上游 tag 解引用校验），
+     `tools/xfstests/install-xfstests.sh` 装机并写版本标记；
+     `suites/xfstests/fuse-exclude.txt` 为规则集、`generic-fuse.txt` 为冻结的
+     166 条清单，`modules/xfstests/runner.py` 用同一规则复算并逐条对齐；
+     解析 `./check` 汇总段输出与 LTP 同形的 per-suite JSON。
+   - **待办**：executor 尚未分发 xfstests runner（当前显式报 M2）；容器镜像需
+     autoconf/automake/libtool/pkg-config/m4、libuuid-devel、libacl-devel、
+     xfsprogs-devel（configure 硬依赖 xfs/xfs.h）、xfsprogs/xfs_io、bc、attr
+     工具，以及 `mount.fuse.curvine` 与 `/dev/fuse`；10800s 预算需真实计时校准。
 2. **cvbench**：场景 manifest（curvine-cli bench + fio），替代当前只报数的
    perf profile；`--small-file-count` 等参数进场景定义，解决第一阶段
    perf metadata 超时。
