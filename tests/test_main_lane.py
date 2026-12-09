@@ -702,6 +702,11 @@ class ContainerScriptTest(unittest.TestCase):
         # daemon would stack filesystems.
         self.assertIn('mnt="$2"', script)
         self.assertIn("exit 0", script)
+        # A mount whose daemon died still shows in /proc/mounts; clear it, and
+        # retry a daemon that exits during the post-deploy readiness window.
+        self.assertIn('stat "$2"', script)
+        self.assertIn('umount -l "$2"', script)
+        self.assertIn("attempt", script)
 
     def test_runs_perf_and_merges_the_fragment(self):
         script = self._script()

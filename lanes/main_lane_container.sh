@@ -57,28 +57,39 @@ if [[ "$SUITE" == xfstests:* ]]; then
 log=/tmp/mount.fuse.curvine.log
 # xfstests remounts TEST_DIR even when deploy already mounted it; mounting a
 # second daemon over a live mount would stack filesystems, so reuse the one
-# that is there.
+# that is there. A mount whose daemon died answers ENOTCONN, so probe it
+# before trusting /proc/mounts and clear the stale entry.
 if awk -v mnt="$2" '$2 == mnt && $3 ~ /^fuse/ { found = 1 } END { exit !found }' /proc/mounts; then
-  exit 0
+  stat "$2" >/dev/null 2>&1 && exit 0
+  umount -l "$2" 2>/dev/null || true
 fi
-/workspace/build/dist/lib/curvine-fuse \
-  --conf /workspace/build/dist/conf/curvine-cluster.toml \
-  --mnt-path "$2" >"$log" 2>&1 &
-pid=$!
-i=0
-while [ "$i" -lt 300 ]; do
-  if grep -qs " $2 fuse" /proc/mounts; then
-    exit 0
-  fi
-  if ! kill -0 "$pid" 2>/dev/null; then
-    echo "mount.fuse.curvine: fuse exited before mounting $2" >&2
+# A daemon started seconds after deploy readiness can exit before the master
+# answers its registration; that transient must not abort the whole suite.
+attempt=0
+while [ "$attempt" -lt 3 ]; do
+  /workspace/build/dist/lib/curvine-fuse \
+    --conf /workspace/build/dist/conf/curvine-cluster.toml \
+    --mnt-path "$2" >"$log" 2>&1 &
+  pid=$!
+  i=0
+  while [ "$i" -lt 150 ]; do
+    if grep -qs " $2 fuse" /proc/mounts; then
+      exit 0
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    i=$((i + 1))
+    sleep 0.2
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "mount.fuse.curvine: mount at $2 did not appear" >&2
+    kill "$pid" 2>/dev/null || true
     cat "$log" >&2
     exit 1
   fi
-  i=$((i + 1))
-  sleep 0.2
+  attempt=$((attempt + 1))
+  echo "mount.fuse.curvine: fuse exited before mounting $2 (attempt $attempt)" >&2
+  [ "$attempt" -lt 3 ] && sleep 1
 done
-echo "mount.fuse.curvine: mount at $2 did not appear" >&2
 cat "$log" >&2
 exit 1
 HELPER
