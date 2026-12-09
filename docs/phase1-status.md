@@ -38,7 +38,10 @@
 | --- | --- | --- | --- |
 | 48017304397 | 修复前 | 7/8 | syscalls 1097/76/79：kconfig 63、loop/cgroup、iproute2、execvp 都是环境缺口 |
 | 48041264076 | `1ea0b0c` | 7/8 | syscalls 1147/5/100；nextest 4020 中 4011 过、9 known、0 new、2 stale；perf 仍为空（`dist/bin/curvine-cli` ENOENT） |
-| 48204414956 | `2c54ee7` | 进行中 | 验证 perf 路径修复、host-gaps 排除、报告取句修复；预期 syscalls 只剩 `setxattr03` |
+| 48204414956 | `2c54ee7` | 已取消 | 首容器完成（nextest 4020 中 4011 过、9 known、0 new、2 stale，耗时 20m55s，正常）；随后 perf 在 FUSE 上跑 metadata 基准时挂住，被 `PERF_TIMEOUT` 杀成 exit 124、无 `profile.json`；02:47Z 进入第二容器时主动终止，取消前的 `always()` 上传保留了上述证据 |
+
+48204414956 被取消，所以 host-gaps 排除和报告取句修复仍未经过端到端验证；
+perf 路径修复已证明能找到 cli，但暴露了新的阻塞点（见第 4 节第 2 条）。
 
 48041264076 的 NO-GO 报告已按 sanitized dispatch 发布并可在 Pages 预览：
 `https://szbr00.github.io/test-reports/reports/2026-12-08-container-lane/`。
@@ -55,13 +58,19 @@
 
 1. `setxattr03` 尚未定性：排除（本 lane 不覆盖 chattr）或作为 curvine FUSE
    缺陷进入排期，需要测试侧与产品侧共同决定。
-2. perf 表格修复（`dist/lib` 解析）只经过单测，端到端验证在 48204414956。
-3. `config/known-failures.txt` 有 2 条 stale（`test_coalesced_add_block...`、
+2. perf 在 48204414956 上暴露新阻塞点：`curvine-cli bench` 的 metadata 基准
+   （20 万小文件，FUSE 挂载）运行超过 `PERF_TIMEOUT`（2700s）被 kill，exit
+   124，`profile.json` 未生成，性能表仍为空；`perf-metadata.log` 因父进程被杀
+   为空。下一次重跑前需先缩小 `--small-file-count` 或定位基准挂住的位置，
+   确认是环境太慢还是 cli 侧卡死。
+3. perf 路径修复、host-gaps 排除和报告取句修复只经过单测；端到端验证的
+   48204414956 已取消，下一次重跑优先确认（syscalls 预期只剩 `setxattr03`）。
+4. `config/known-failures.txt` 有 2 条 stale（`test_coalesced_add_block...`、
    `test_raft_consensus_and_state_synchronization...`），确认后应清除。
-4. Phase 0（冻结基线 tag）与 Phase 6（托管 runner 连续 2–3 个窗口观察）未执行；
+5. Phase 0（冻结基线 tag）与 Phase 6（托管 runner 连续 2–3 个窗口观察）未执行；
    自动发布开关 `PUBLISH_TEST_REPORTS` 未启用。
-5. 报告取句修复只影响后续报告，已发布的 2026-12-08 页面仍是旧 key error 文本。
-6. 共享工作树风险：本地分支比 fork 多出 `b9a113d feat(lane): attribute from a
+6. 报告取句修复只影响后续报告，已发布的 2026-12-08 页面仍是旧 key error 文本。
+7. 共享工作树风险：本地分支比 fork 多出 `b9a113d feat(lane): attribute from a
    local analysis file`（2026-12-09 09:24，非本人提交，未推送）。推送前先
    `git log`/`git diff fork/...` 检查，避免覆盖他人工作。
 
@@ -75,7 +84,8 @@
 
 ## 6. 下一阶段建议
 
-1. 收 48204414956 结果：确认性能表非空、syscalls 只剩 `setxattr03`。
+1. 先解决 perf metadata 基准超时（缩小小文件数或定位挂点），再重跑一次全量，
+   确认性能表非空、host-gaps 生效、syscalls 只剩 `setxattr03`。
 2. 给 `setxattr03` 定性并处理；随后冻结 nextest 基线并清 stale。
 3. 执行 Phase 0 tag 与 Phase 6 连续窗口观察，再打开自动发布开关。
 4. 新阶段目标候选：xfstests/cvbench 接入、container lane 与 full-chain 收敛、
