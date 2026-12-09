@@ -125,14 +125,21 @@ class Executor:
     # -- jobs -----------------------------------------------------------
 
     def _run_build(self, job):
-        if artifact.is_hit(self.cache_dir):
+        if artifact.is_hit(self.cache_dir) and self._cached_version_ok():
             self.cache_hit = True
             self._record("build", "completed", cached=True)
             self.log("[cvtest] build: cache hit, no container")
             return
+        if artifact.is_hit(self.cache_dir):
+            # A dist whose build-version does not name this commit/version
+            # would fail cvdeploy's provenance check; rebuild over it.
+            self.log("[cvtest] build: cached artifact provenance mismatch, rebuilding")
         image = self._image(job)
         targets = sorted(job.get("targets") or [])
-        command = "make build"
+        # The build runs as root on a user-owned checkout, so git must be told
+        # the tree is safe or build-version records commit=unknown.
+        command = ("git config --global --add safe.directory /workspace"
+                   " && make build")
         if targets:
             command += " ARGS='%s'" % " ".join("-p %s" % target for target in targets)
         log_path = os.path.join(self._job_dir(job), "work", "build.log")
@@ -323,6 +330,23 @@ class Executor:
 
     def _image(self, job):
         return job.get("image") or self.plan.get("image")
+
+    def _cached_version_ok(self):
+        """True when the cached dist's build-version names this run's commit."""
+        path = os.path.join(self.cache_dir, "dist", "build-version")
+        fields = {}
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    key, sep, value = line.rstrip("\n").partition("=")
+                    if sep:
+                        fields[key] = value
+        except OSError:
+            return False
+        commit = fields.get("commit", "")
+        expected = self.plan["revision"]["commit"]
+        return (fields.get("package_version") == self.version
+                and bool(commit) and expected.startswith(commit))
 
     def _job_dir(self, job):
         # The directory must be safe as a docker -v source: a ':' in an s3

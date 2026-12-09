@@ -121,6 +121,32 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(build, {"name": "build", "status": "completed", "cached": True})
         self.assertEqual(lane["status"], "completed")
 
+    def test_a_cache_with_unusable_provenance_is_rebuilt(self):
+        cache = self.seed_cache()
+        (Path(cache) / "dist" / "build-version").write_text(
+            "commit=unknown\npackage_version=0.6.1-alpha\n", encoding="utf-8")
+
+        def build_hook(spec):
+            # The build runs as root on a user-owned checkout; without this
+            # git refuses the tree and build-version records commit=unknown.
+            self.assertIn("safe.directory", spec.command[-1])
+            dist = mount_host(spec, "/workspace") / "build" / "dist"
+            dist.mkdir(parents=True)
+            (dist / "build-version").write_text(
+                "commit=%s\npackage_version=%s\n" % (COMMIT[:7], VERSION),
+                encoding="utf-8")
+            return JobResult(exit=0)
+
+        backend = FakeBackend({"build": build_hook})
+        lane_doc = self.run_plan(make_plan(["ltp:fs_perms_simple"]), backend)
+        self.assertEqual(backend.started[0], "build")
+        self.assertEqual(lane_doc["status"], "completed")
+        fields = dict(
+            line.split("=", 1) for line in
+            (Path(cache) / "dist" / "build-version").read_text(
+                encoding="utf-8").splitlines() if "=" in line)
+        self.assertEqual(fields["commit"], COMMIT[:7])
+
     def test_a_cache_miss_builds_once_and_publishes(self):
         def build_hook(spec):
             dist = mount_host(spec, "/workspace") / "build" / "dist"
