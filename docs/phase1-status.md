@@ -18,6 +18,9 @@
   基线”五类，退出码与归因一致。
 - 单测 411 个通过（1 个跳过），覆盖 cvdeploy 契约、lane、解析、报告和发布。
 
+第一阶段到此收尾：未闭合的 perf 基准、模块级最小重跑等事项不阻塞交付，
+统一转入 [第二阶段待执行项](#6-第二阶段待执行项)。
+
 ## 2. 交付组成
 
 | 组件 | 位置 | 说明 |
@@ -82,14 +85,26 @@ perf 路径修复已证明能找到 cli，但暴露了新的阻塞点（见第 4
 - 公开报告仅英文、仅结果、严格脱敏；凭据手工配置，不进入会话或磁盘。
 - 自托管 runner 只作为会话前台进程，不做 systemd/持久化。
 
-## 6. 下一阶段建议
+## 6. 第二阶段待执行项
 
-1. 先解决 perf metadata 基准超时（缩小小文件数或定位挂点），再重跑一次全量，
-   确认性能表非空、host-gaps 生效、syscalls 只剩 `setxattr03`。
-2. 给 `setxattr03` 定性并处理；随后冻结 nextest 基线并清 stale。
-3. 执行 Phase 0 tag 与 Phase 6 连续窗口观察，再打开自动发布开关。
-4. 新阶段目标候选：xfstests/cvbench 接入、container lane 与 full-chain 收敛、
-   性能基线冻结与回归阈值。
+按优先级排列，均不阻塞第一阶段交付：
+
+1. **模块级最小重跑**：当前验证单个模块也要走 8 容器全量，且首容器默认附带
+   nextest（约 21 分钟）和 perf。workflow 已有 `suite`、`run_nextest`、
+   `run_perf` 输入，下阶段把它们固化成“只跑目标模块”的一键流程（跳过无关
+   容器、按需关闭 nextest/perf），并评估构建与部署复用。
+2. **perf metadata 基准超时**：`curvine-cli bench` 在 FUSE 上跑 20 万小文件
+   时挂到 `PERF_TIMEOUT`（exit 124、无 `profile.json`）。先定位挂点或把
+   `--small-file-count` 改为可配置并给 CI 一个更小的默认值，让性能表落地。
+3. **`setxattr03` 定性**：排除（lane 不覆盖 chattr）或作为 curvine FUSE
+   能力缺陷排期。
+4. **端到端复验**：host-gaps 排除、报告取句修复、perf 路径修复随第一次
+   轻量重跑确认；预期 syscalls 只剩 `setxattr03`。
+5. **基线维护**：清除 2 条 stale，随后冻结 nextest 基线。
+6. **上线观察**：Phase 0 冻结 tag、Phase 6 托管 runner 连续 2–3 个窗口，
+   再打开 `PUBLISH_TEST_REPORTS`。
+7. **新阶段目标候选**：xfstests/cvbench 接入、container lane 与 full-chain
+   收敛、性能基线冻结与回归阈值。
 
 ## 7. 常用命令
 
