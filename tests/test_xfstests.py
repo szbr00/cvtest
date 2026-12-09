@@ -192,6 +192,31 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(xfstests.parse_check_log(text, 0),
                          {"generic/004": "SKIPPED"})
 
+    def test_output_mismatch_without_a_summary_is_a_failure(self):
+        # An interrupted run may never print `Failures:`; the per-test line is
+        # then the only evidence and must not read as a pass.
+        text = ("generic/001         3s\n"
+                "generic/002        - output mismatch (see /tmp/002.out.bad)\n"
+                "    --- tests/generic/002.out\n"
+                "    +++ /tmp/002.out.bad\n")
+        self.assertEqual(xfstests.parse_check_log(text, 1), {
+            "generic/001": "PASSED",
+            "generic/002": "FAILED",
+        })
+
+    def test_an_interrupted_test_line_is_not_a_pass(self):
+        # ./check prints the running test without its timing when killed; the
+        # runner's summary can still land on that same line.
+        text = ("generic/001         5s\n"
+                "generic/002        [cvtest] xfstests:generic: 1 passed, "
+                "0 failed, 0 skipped (rc=124)\n")
+        self.assertEqual(xfstests.parse_check_log(text, 124), {
+            "generic/001": "PASSED",
+            "generic/002": "FAILED",
+        })
+        self.assertEqual(xfstests.parse_check_log("generic/003\n", 124),
+                         {"generic/003": "FAILED"})
+
     def test_expunged_lines_are_not_cases(self):
         text = "generic/009\t[expunged]\nPassed all 0 tests\n"
         self.assertEqual(xfstests.parse_check_log(text, 0), {})

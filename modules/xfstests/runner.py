@@ -67,6 +67,10 @@ TEST_LINE_RE = re.compile(r"^(generic/\d+)\s*(.*)$")
 MARK_FAILED = "[failed"
 MARK_CORE = "[dumped core]"
 MARK_NOTRUN = "[not run]"
+# `./check` prints this instead of a timing line when a test's output does not
+# match; without the final `Failures:` summary (interrupted run) it is the only
+# evidence the test did not pass.
+MARK_MISMATCH = "output mismatch"
 MARK_EXPUNGED = "[expunged]"
 RULE_KINDS = ("group", "require", "command", "test")
 
@@ -280,7 +284,13 @@ def parse_check_log(text, return_code=0, fallback="xfstests/run"):
             continue
         if MARK_NOTRUN in rest:
             cases[name] = "SKIPPED"
-        elif MARK_FAILED in rest or MARK_CORE in rest:
+        elif (MARK_FAILED in rest or MARK_CORE in rest
+              or MARK_MISMATCH in rest):
+            cases[name] = "FAILED"
+        elif not rest.strip() or rest.startswith("[cvtest]"):
+            # A bare name is the test `./check` was running when it was
+            # interrupted; the runner's own summary can land on that line.
+            # Neither may read as a pass.
             cases[name] = "FAILED"
         else:
             cases.setdefault(name, "PASSED")

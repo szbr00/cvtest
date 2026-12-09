@@ -267,7 +267,7 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      （commit `51346b3…`，已对上游 tag 解引用校验），
      `tools/xfstests/install-xfstests.sh` 装机并写版本标记；
      `suites/xfstests/fuse-exclude.txt` 为规则集、`generic-fuse.txt` 为冻结的
-     163 条清单，`modules/xfstests/runner.py` 用同一规则复算并逐条对齐；
+     162 条清单，`modules/xfstests/runner.py` 用同一规则复算并逐条对齐；
      解析 `./check` 汇总段输出与 LTP 同形的 per-suite JSON。
      `cvtest run` 已按 `--suite xfstests:*` 分发到该 runner（参数含
      `--xfstests/--scratch/--fuse-subtype/--mount-options`），executor 把
@@ -317,9 +317,21 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      系中途 kill 346 后的残留污染；346 的 holetest 是吞吐问题（无 writeback
      合批、单写者串行，约 385 写/s）而非挂死；707 为 rename 压力下的竞态
      （2 轮 1 失败 1 通过）。
-   - **待办**：用 163 条清单重跑全量并按 346 的完整耗时校准 SUITE_BUDGET；
-     062/089/363/451/504/795 作为产品缺陷跟踪，修复后自然退出失败集；
-     上游 `curvine-tests` 镜像补齐依赖后删除 overlay。
+   - **全量重跑（2026-12-09 晚，163 清单）**：build 缓存命中，部署与
+     readiness 约 21.6 s；suite 在 10800 s 预算处被截断于 generic/346，
+     共 93 例（67 passed / 26 skipped / 0 failed），run.json 记
+     `timed_out`、lane 判红。346 本轮跑了 147+ 分钟仍未结束；上一轮全量里
+     它在约 29 分钟时被 SIGKILL（exit 137）。两轮对比表明 holetest 的
+     1/16/256 并发写在 FUSE 上耗时不可控，是产品写路径吞吐问题而非挂死。
+     这轮还暴露并修复了解析缺陷：超时/中断时 `./check` 不输出 `Failures:`
+     汇总，035/062/089 的 `- output mismatch` 与仍在跑的 346 都被标成
+     PASSED；`parse_check_log` 现将 mismatch 行与无计时/中断行判 FAILED。
+   - **清单调整（2026-12-09）**：346 按 harness/性能例外加入
+     `fuse-exclude.txt` 并移出冻结清单（163 → 162），单独跟踪；上一轮
+     非 346 部分耗时约 47 分钟，162 条在 10800 s 预算内可完整跑完。
+   - **待办**：162 条清单重跑全量；062/089/363/451/504/795 作为产品缺陷
+     跟踪，修复后自然退出失败集；346 的 holetest 吞吐单独建立可复现的
+     性能场景；上游 `curvine-tests` 镜像补齐依赖后删除 overlay。
 2. **cvbench**：场景 manifest（curvine-cli bench + fio），替代当前只报数的
    perf profile；`--small-file-count` 等参数进场景定义，解决第一阶段
    perf metadata 超时。

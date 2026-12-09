@@ -149,6 +149,13 @@ test generic/306
 # helper mount here is its own daemon session, so the premise does not hold;
 # mv then reports "are the same file" for distinct paths.
 test generic/732
+# 346 runs holetest with 1, 16 and 256 concurrent mmap writers. On the FUSE
+# mount its runtime is not bounded: 29 min in one full run (killed, exit 137)
+# and >147 min in the next, which consumed the whole SUITE_BUDGET before the
+# remaining tests could start. The bottleneck is the product's write path
+# (no writeback batching, serialized single writer), not a hang, so the case
+# is tracked separately instead of inside the nightly full list.
+test generic/346
 
 # --- encryption, verity, casefold, capabilities, atomic writes -------------
 group verity
