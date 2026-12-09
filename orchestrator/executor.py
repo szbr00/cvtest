@@ -27,6 +27,16 @@ GREEN = lane.GREEN
 # vocabulary the docs and the exit-code rule use.
 RUN_STATUS = {"passed": "completed"}
 SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+# Named volumes keep the cargo registry and rustup home warm across lanes, as
+# phase 1 did for the main lane. Docker seeds a fresh volume from the image, so
+# the toolchain already in the image is not hidden; rustup then adds the pinned
+# channel once instead of once per container.
+CARGO_CACHE_VOLUME = "curvine-cvtest-cargo"
+RUSTUP_CACHE_VOLUME = "curvine-cvtest-rustup"
+CACHE_MOUNTS = (
+    (CARGO_CACHE_VOLUME, "/root/.cargo/registry", False),
+    (RUSTUP_CACHE_VOLUME, "/root/.rustup", False),
+)
 
 
 class ExecutorError(Exception):
@@ -84,6 +94,11 @@ class Executor:
     def _limits(self):
         return {"memory": self.resources.get("memory"),
                 "cpus": self.resources.get("cpus")}
+
+    def _spec(self, **kwargs):
+        spec = JobSpec(**kwargs)
+        spec.mounts.extend(CACHE_MOUNTS)
+        return spec
 
     def run(self):
         for job in self.plan["jobs"]:
@@ -150,7 +165,7 @@ class Executor:
             command += " ARGS='%s'" % " ".join("-p %s" % target for target in targets)
         log_path = os.path.join(self._job_dir(job), "work", "build.log")
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
-        spec = JobSpec(
+        spec = self._spec(
             image=image,
             command=["bash", "-lc", command],
             mounts=[(self.repo, "/workspace", False)],
@@ -214,7 +229,7 @@ class Executor:
         shutil.rmtree(os.path.join(job_dir, safe_id), ignore_errors=True)
         shutil.rmtree(os.path.join(job_dir, "build-failure"), ignore_errors=True)
         budget = int(job["budget"])
-        spec = JobSpec(
+        spec = self._spec(
             image=self._image(job),
             command=["bash", "/lane/main_lane_container.sh"],
             mounts=[
@@ -280,7 +295,7 @@ class Executor:
         features = (os.environ.get("CVTEST_NEXTEST_FEATURES")
                     or params.get("features")
                     or "curvine-server/fault-injection")
-        spec = JobSpec(
+        spec = self._spec(
             image=self._image(job),
             command=["bash", "/lane/nextest_container.sh"],
             mounts=[
@@ -332,7 +347,7 @@ class Executor:
         shutil.rmtree(os.path.join(job_dir, safe_id), ignore_errors=True)
         budget = int(job["budget"])
         params = job.get("params") or {}
-        spec = JobSpec(
+        spec = self._spec(
             image=self._image(job),
             command=["bash", "/lane/curvine_ci_container.sh"],
             mounts=[
@@ -386,7 +401,7 @@ class Executor:
         safe_id = _safe(job["id"])
         shutil.rmtree(os.path.join(job_dir, safe_id), ignore_errors=True)
         budget = int(job["budget"])
-        spec = JobSpec(
+        spec = self._spec(
             image=self._image(job),
             command=["bash", "/lane/perf_container.sh"],
             mounts=[

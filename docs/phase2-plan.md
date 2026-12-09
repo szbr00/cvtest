@@ -362,8 +362,13 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      它们原样带进 job；executor 优先读 `job.params`（nextest 的
      profile/features、curvine-ci 的 jobs），`CVTEST_*` 环境变量只作本地
      一次性覆盖。plan 校验参数键名与值类型，坏值在 plan 阶段拒绝。
-   - **待办**：容器内 cargo registry/rustup 工具链无宿主缓存卷，每个 job
-     冷启动都要重下（约 2–3 分钟、数百 MB），后续考虑挂共享缓存目录。
+   - **缓存卷（2026-12-09）**：executor 给 build 与全部模块容器挂两个命名卷
+     `curvine-cvtest-cargo` → `/root/.cargo/registry`、`curvine-cvtest-rustup`
+     → `/root/.rustup`（沿用阶段一主 lane 的做法）。空卷由 docker 从镜像
+     播种，镜像内工具链不会被遮掉；1.98 工具链与 crates 索引只下载一次，
+     跨 lane 复用。同一时刻多个 lane 并发安装同一工具链时由 rustup 锁串行，
+     暂无并发实测。
+   - **待办**：nightly 全量实跑时验证命名卷的跨 lane 复用与磁盘增长。
 5. **验收**：每个模块可单独运行并可按需并入 nightly；报告按 `tool` 分组；
    known-failure 基线支持 per-tool。
 

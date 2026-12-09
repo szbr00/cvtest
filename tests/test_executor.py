@@ -139,6 +139,14 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual([(spec.memory, spec.cpus) for spec in backend.specs],
                          [(None, None)])
 
+    def test_cargo_and_rustup_caches_are_shared_volumes(self):
+        self.seed_cache()
+        backend = FakeBackend()
+        self.run_plan(make_plan(["ltp:fs_perms_simple"]), backend)
+        mounts = [(source, target) for source, target, _ in backend.specs[0].mounts]
+        self.assertIn((executor.CARGO_CACHE_VOLUME, "/root/.cargo/registry"), mounts)
+        self.assertIn((executor.RUSTUP_CACHE_VOLUME, "/root/.rustup"), mounts)
+
     def test_a_cache_with_unusable_provenance_is_rebuilt(self):
         cache = self.seed_cache()
         (Path(cache) / "dist" / "build-version").write_text(
