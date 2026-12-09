@@ -97,6 +97,7 @@ class FragmentSchemaTest(unittest.TestCase):
             "status": perf._overall(metadata, fio, True),
             "gate_mode": "report_only",
             "context": {"threads": 16, "small_file_count": 200000,
+                        "duration_seconds": 1234,
                         "mount": "fuse", "fs_type": "curvine"},
             "metadata": metadata,
             "fio": fio,

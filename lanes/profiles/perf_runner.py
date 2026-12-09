@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ITEM_RE = re.compile(r"^[A-Z][A-Za-z0-9 .-]{1,63}$")
@@ -130,6 +131,7 @@ def main(argv=None):
     parser.add_argument("--threads", type=int, default=16)
     args = parser.parse_args(argv)
 
+    started = time.monotonic()
     out_dir = Path(args.out).parent
     out_dir.mkdir(parents=True, exist_ok=True)
     repo = Path(args.repo)
@@ -186,6 +188,8 @@ def main(argv=None):
         "context": {
             "threads": args.threads,
             "small_file_count": args.small_file_count,
+            # Wall clock is what the lane budget is calibrated against.
+            "duration_seconds": int(time.monotonic() - started),
             "mount": "fuse",
             "fs_type": "curvine",
         },
