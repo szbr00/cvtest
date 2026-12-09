@@ -315,5 +315,77 @@ class AttributionTest(unittest.TestCase):
         self.assertTrue(by_name[KNOWN]["error"])
 
 
+class GroupsFileTest(unittest.TestCase):
+    """Offline attribution: the analysis arrives from a local file."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _analysis(self, text):
+        path = os.path.join(self.tmp, "analysis.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def _read(self, path):
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def test_local_file_needs_no_endpoint(self):
+        run_json, _, _ = make_run(self.tmp)
+        groups = self._analysis(reply([{
+            "id": "g-jfs-eio", "class": "pre_existing_failure", "layer": "product",
+            "confidence": "medium", "hypothesis": "fuse flush returns EIO",
+            "recommendation": "rerun once the fix lands", "issue": "needs_human",
+            "cases": [NEW],
+        }]))
+        with mock.patch.object(attribution, "_allowed_issues", return_value=set()):
+            stats = attribution.attribute_run(
+                run_json, env={}, caller=attribution._static_caller(groups))
+        self.assertEqual(stats["records"], 2)
+        group = next(item for item in self._read(run_json)["failure_groups"]
+                     if item["id"] == "g-jfs-eio")
+        self.assertEqual(group["cases"], [NEW])
+        self.assertEqual(group["confidence"], "medium")
+
+    def test_unusable_file_leaves_the_run_untouched(self):
+        run_json, _, before = make_run(self.tmp)
+        for text in ("no json here", ""):
+            groups = self._analysis(text)
+            stats = attribution.attribute_run(
+                run_json, env={}, caller=attribution._static_caller(groups))
+            self.assertIsNone(stats)
+            self.assertEqual(self._read(run_json), before)
+
+    def test_cli_applies_one_file_to_every_run(self):
+        root = os.path.join(self.tmp, "runs")
+        first, _, _ = make_run(os.path.join(root, "20261208_010000-p1-main"))
+        second, _, _ = make_run(os.path.join(root, "20261208_020000-p2-jfs"))
+        groups = self._analysis(reply([{
+            "id": "g-jfs-eio", "class": "pre_existing_failure", "layer": "product",
+            "confidence": "medium", "hypothesis": "fuse flush returns EIO",
+            "recommendation": "rerun once the fix lands", "issue": "needs_human",
+            "cases": [NEW],
+        }]))
+        with mock.patch.object(attribution, "_allowed_issues", return_value=set()):
+            self.assertEqual(attribution.main([root, "--groups-file", groups]), 0)
+        for path in (first, second):
+            ids = {item["id"] for item in self._read(path)["failure_groups"]}
+            self.assertIn("g-jfs-eio", ids)
+
+    def test_cli_without_a_file_still_uses_the_endpoint(self):
+        run_json, _, before = make_run(self.tmp)
+        root = os.path.join(self.tmp, "runs")
+        nested = os.path.join(root, "p1", "run")
+        os.makedirs(os.path.join(root, "p1"))
+        os.rename(os.path.dirname(run_json), nested)
+        with mock.patch.object(attribution, "_call_model",
+                               side_effect=RuntimeError("no credential")) as called:
+            self.assertEqual(attribution.main([root]), 0)
+        called.assert_called_once()
+        self.assertEqual(self._read(os.path.join(nested, "run.json")), before)
+
+
 if __name__ == "__main__":
     unittest.main()

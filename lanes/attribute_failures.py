@@ -11,9 +11,14 @@ into run.json. Status, counts and attribution are never changed.
 The step is optional: without a credential or endpoint it leaves run.json
 alone and exits 0, and every operational error is non-fatal.
 
+Groups can also be supplied offline with --groups-file, which runs the same
+validation and merge on an analysis written by an agent session, so no evidence
+has to leave the machine.
+
 Usage:
   attribute_failures.py RUNS_DIR
   attribute_failures.py --run-json RUN_DIR/run.json
+  attribute_failures.py RUNS_DIR --groups-file analysis.json
 """
 
 import argparse
@@ -551,6 +556,29 @@ def _allowed_issues(repo_root):
     return {number for number in allowed if 0 < len(number) <= 32}
 
 
+def _read_groups(path):
+    """Groups from a local analysis file, rejecting anything unusable."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as exc:
+        raise RuntimeError("cannot read %s: %s" % (path, exc))
+    if not parse_reply(text):
+        raise RuntimeError("%s has no usable \"groups\" list" % path)
+    return text
+
+
+def _static_caller(path):
+    """A caller that replays a local file instead of reaching an endpoint.
+
+    One file may hold every group of the night: groups whose cases are absent
+    from a given run are dropped by the same validation a model reply gets.
+    """
+    def caller(prompt, env):
+        return _read_groups(path)
+    return caller
+
+
 def attribute_run(run_json, env=None, caller=None):
     """Attribute one run.json; returns stats or None when nothing changed."""
     env = os.environ if env is None else env
@@ -602,6 +630,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs_dir", nargs="?")
     parser.add_argument("--run-json", action="append", default=[])
+    parser.add_argument("--groups-file", help=(
+        'Apply the local {"groups": [...]} analysis instead of calling a model '
+        "endpoint; use it when the attribution comes from an agent session."))
     args = parser.parse_args(argv)
     paths = list(args.run_json)
     if args.runs_dir:
@@ -612,10 +643,11 @@ def main(argv=None):
     if not paths:
         print("attribution: no run.json found", file=sys.stderr)
         return 1
+    caller = _static_caller(args.groups_file) if args.groups_file else None
     status = 0
     for path in paths:
         try:
-            attribute_run(path)
+            attribute_run(path, caller=caller)
         except Exception as exc:  # noqa: BLE001 - never fail the lane
             print("attribution: %s: %s" % (path, exc), file=sys.stderr)
             status = 0
