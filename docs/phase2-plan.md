@@ -56,28 +56,35 @@
 
 ### 3.1 模块注册（`modules/<tool>/module.json`）
 
-每个工具声明自己需要什么，orchestrator 不再内置工具知识：
+每个工具声明自己需要什么，orchestrator 不再内置工具知识。已注册 `ltp`、
+`nextest`、`perf`；工具模块示例：
 
 ```json
 {
-  "module": "ltp",
-  "image": "ghcr.io/curvineio/curvine-test@sha256:…",
-  "build": {"targets": ["core", "fuse"]},
-  "container": {"privileged": true, "fuse": true},
-  "suites": ["ltp:posix-cv-smoke", "ltp:fs_cv_smoke"],
-  "budget": {"suite": 1800, "module": 7200},
-  "parallel": 2
+  "schema_version": 1,
+  "module": "nextest",
+  "kind": "test",
+  "runner": "cargo-nextest",
+  "deploy": false,
+  "build": ["core"],
+  "budget": 7200,
+  "max_parallel": 1
 }
 ```
+
+suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
+`modules/ltp/module.json`，与第一阶段 8 个 suite 及其预算一致）。
 
 ### 3.2 三个契约
 
 - **`plan.json`（输入）**：revision（public repo + commit）、模块与 suite 选择、
-  job DAG、资源需求（CPU/内存/并行度）、预算。deterministic，agent 只负责生成。
+  job DAG、每个 job 的预算、镜像、`max_parallel` 与并发上限。确定性产物：
+  同样输入字节一致，digest 标识一晚的工作。
 - **`run.json` v3（不变）**：每个 suite 一个，容器内由 cvdeploy 写，保持现契约。
-- **`lane.json`（新增，聚合）**：plan 摘要、每个 job 的 module/suite/status/exit、
-  总体 status 与 failure attribution。报告链路继续消费 per-suite `run.json`，
-  `lane.json` 供 Step Summary 与 agent 决策使用。
+- **`lane.json`（新增，聚合）**：
+  `{"schema_version": 1, "status": "completed|known_failures|failed|empty",
+  "jobs": [{"name", "tool", "suite", "status", …}]}`。报告链路继续消费
+  per-suite `run.json`，`lane.json` 供 Step Summary 与 agent 决策使用。
 
 > `schemas/` 由链侧维护。`plan.json` schema 默认落 `schemas/plan-v1.json`，
 > 需与链侧确认后再定稿；确认前校验逻辑放 `orchestrator/plan.py`，不占共享目录。
@@ -126,15 +133,56 @@
 - 状态分类沿用第一阶段五类（构建/部署/suite/源码测试新增回归/known 基线），
   扩展为 per-job 归因。
 
+### 3.5 M0 冻结契约（已落地 2026-12-09）
+
+```bash
+./cvtest plan --module ltp --suite ltp:posix-cv-smoke --commit <40-hex> [--out plan.json]
+./cvtest plan --check plan.json
+./cvtest lane run --plan plan.json --dry-run
+./cvtest lane report --runs runs/ --out lane.json
+```
+
+单 suite 的 `plan.json` 示例：
+
+```json
+{
+  "schema_version": 1,
+  "revision": {"commit": "<40-hex>"},
+  "image": null,
+  "concurrency": 2,
+  "modules": ["ltp"],
+  "jobs": [
+    {"id": "build", "kind": "build", "module": null, "deploy": false,
+     "depends_on": [], "budget": 3600, "max_parallel": 1, "image": null,
+     "targets": ["core", "fuse"]},
+    {"id": "ltp:posix-cv-smoke", "kind": "suite", "module": "ltp",
+     "deploy": true, "depends_on": ["build"], "budget": 1800,
+     "max_parallel": 2, "image": null}
+  ]
+}
+```
+
+规则：
+
+- 恰好一个 `build` job（id 固定为 `build`，无依赖），其他 job 显式依赖它；
+- suite job 的 id 就是 `tool:name`，必须由所选模块声明；nextest/perf 各一个 job；
+- `concurrency` 取 1..32；同一模块同批容器数受该 job 的 `max_parallel` 限制；
+- `revision.commit` 必须是 40 位小写十六进制；plan 字节稳定，digest 可复算；
+- `lane run --dry-run` 只输出启动波次，真正拉起容器在 M1；
+- 校验与调度在 `orchestrator/`，单测 `tests/test_orchestrator.py`；旧
+  `cvtest run`、`main_lane.py` 与 workflow 均未改动。
+
 ## 4. 里程碑
 
 ### M0 契约与骨架
 
-- `orchestrator/`：`plan`（生成/校验）、`run`（DAG + 并发）、`report`（聚合）。
+- `orchestrator/`：`plan`（生成/校验）、`lane run`（DAG + 波次）、
+  `lane report`（聚合）。
 - `modules/` 目录与 ltp/nextest/perf 三个现有能力的模块声明。
 - 单测覆盖 plan 校验、DAG 拓扑、并发上限、lane.json 聚合。
-- **验收**：`cvtest plan --module ltp --suite ltp:posix-cv-smoke --commit X
-  --dry-run` 输出可复现的 plan.json；旧 `main_lane.py` 保持可用，workflow 不变。
+- **验收**：`cvtest plan --module ltp --suite ltp:posix-cv-smoke --commit X`
+  输出可复现的 plan.json；旧 `main_lane.py` 保持可用，workflow 不变。
+- **状态（2026-12-09）**：已落地，单测全绿；契约见 3.5。
 
 ### M1 解耦与并行（本地 docker）
 

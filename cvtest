@@ -9,6 +9,11 @@ Usage:
     ./cvtest run --suite ltp:fs-cv-smoke     --mount /curvine-fuse \\
         --ltp /opt/ltp --json out.json --timeout 1500
 
+    # phase 2 lane contracts (no containers yet)
+    ./cvtest plan --module ltp --suite ltp:posix-cv-smoke --commit <40-hex>
+    ./cvtest lane run --plan plan.json --dry-run
+    ./cvtest lane report --runs runs/ --out lane.json
+
 Suite naming: <tool>:<suite-file>
     ltp:<name>   -> runltp -f <name>; the command file is looked up in
                     $LTP/runtest, EXCEPT cvtest-curated files under
@@ -37,6 +42,10 @@ import tempfile
 from pathlib import Path
 
 from cvdeploy.evidence import parse_ltp_cases
+from orchestrator import lane as lane_mod
+from orchestrator import modules as module_registry
+from orchestrator import plan as lane_plan
+from orchestrator import scheduler
 
 REPO_ROOT = Path(__file__).resolve().parent
 
@@ -185,6 +194,93 @@ def fail(msg):
     return 2
 
 
+def _csv(items):
+    values = []
+    for item in items or []:
+        values.extend(part.strip() for part in item.split(",") if part.strip())
+    return values
+
+
+def cmd_plan(args):
+    try:
+        registry = module_registry.load_registry(REPO_ROOT)
+    except module_registry.ContractError as exc:
+        return fail(str(exc))
+    if args.check:
+        try:
+            data = lane_plan.load(args.check)
+        except (OSError, json.JSONDecodeError) as exc:
+            return fail(f"cannot read plan {args.check}: {exc}")
+        errors = lane_plan.validate(data, registry)
+        if errors:
+            for error in errors:
+                print(f"cvtest: plan: {error}", file=sys.stderr)
+            return 2
+        print(f"[cvtest] plan {args.check} is valid "
+              f"(digest {lane_plan.digest(data)})")
+        return 0
+    try:
+        data = lane_plan.build_plan(
+            registry, _csv(args.module), _csv(args.suite), args.commit,
+            repo=args.repo, image=args.image, concurrency=args.concurrency)
+    except module_registry.ContractError as exc:
+        return fail(str(exc))
+    errors = lane_plan.validate(data, registry)
+    if errors:
+        for error in errors:
+            print(f"cvtest: plan: {error}", file=sys.stderr)
+        return 2
+    text = lane_plan.dumps(data)
+    if args.out:
+        Path(args.out).write_text(text)
+    sys.stdout.write(text)
+    print(f"[cvtest] plan jobs={len(data['jobs'])} "
+          f"digest={lane_plan.digest(data)}", file=sys.stderr)
+    return 0
+
+
+def cmd_lane_run(args):
+    try:
+        registry = module_registry.load_registry(REPO_ROOT)
+    except module_registry.ContractError as exc:
+        return fail(str(exc))
+    try:
+        data = lane_plan.load(args.plan)
+    except (OSError, json.JSONDecodeError) as exc:
+        return fail(f"cannot read plan {args.plan}: {exc}")
+    errors = lane_plan.validate(data, registry)
+    if errors:
+        for error in errors:
+            print(f"cvtest: plan: {error}", file=sys.stderr)
+        return 2
+    try:
+        for index, batch in enumerate(scheduler.waves(data), 1):
+            print(f"[cvtest] wave {index}: {' '.join(batch)}")
+    except ValueError as exc:
+        return fail(str(exc))
+    print(f"[cvtest] plan digest {lane_plan.digest(data)}", file=sys.stderr)
+    if not args.dry_run:
+        return fail("container execution is not wired yet (phase 2 M1); use --dry-run")
+    return 0
+
+
+def cmd_lane_report(args):
+    paths = lane_mod.find_runs(args.runs)
+    if not paths:
+        return fail(f"no run.json under {args.runs}")
+    try:
+        data = lane_mod.aggregate(paths)
+    except (OSError, json.JSONDecodeError) as exc:
+        return fail(f"cannot aggregate runs: {exc}")
+    text = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    if args.out:
+        Path(args.out).write_text(text)
+    sys.stdout.write(text)
+    print(f"[cvtest] lane {data['status']} jobs={len(data['jobs'])}",
+          file=sys.stderr)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(prog="cvtest", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -200,6 +296,39 @@ def main():
     run.add_argument("--timeout", type=int, default=0,
                      help="wall-clock budget in seconds; 0 disables the deadline")
     run.set_defaults(func=cmd_run)
+
+    plan = sub.add_parser("plan", help="build or check a lane plan (phase 2)")
+    plan.add_argument("--module", action="append",
+                      help="module id (repeat or comma-separate), e.g. ltp")
+    plan.add_argument("--suite", action="append", default=[],
+                      help="suite id to include; default: every suite of the module")
+    plan.add_argument("--commit", default="",
+                      help="40-hex curvine commit the plan tests")
+    plan.add_argument("--repo", default="", help="public repo label, e.g. CurvineIO/curvine")
+    plan.add_argument("--image", default=None, help="default image for jobs")
+    plan.add_argument("--concurrency", type=int, default=2,
+                      help="maximum containers started together (default 2)")
+    plan.add_argument("--check", metavar="PLAN",
+                      help="validate an existing plan.json instead of building one")
+    plan.add_argument("--out", help="also write the plan to this path")
+    plan.set_defaults(func=cmd_plan)
+
+    lane = sub.add_parser("lane",
+                          help="inspect a plan and aggregate run evidence (phase 2)")
+    lane_sub = lane.add_subparsers(dest="lane_cmd", required=True)
+
+    lane_run = lane_sub.add_parser("run", help="show the launch waves for a plan")
+    lane_run.add_argument("--plan", required=True)
+    lane_run.add_argument("--dry-run", action="store_true",
+                          help="required until M1 wires container execution")
+    lane_run.set_defaults(func=cmd_lane_run)
+
+    lane_report = lane_sub.add_parser("report",
+                                      help="aggregate run.json files into lane.json")
+    lane_report.add_argument("--runs", required=True,
+                             help="directory holding one or more run.json files")
+    lane_report.add_argument("--out", help="also write lane.json to this path")
+    lane_report.set_defaults(func=cmd_lane_report)
 
     args = ap.parse_args()
     sys.exit(args.func(args))

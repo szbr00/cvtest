@@ -19,6 +19,8 @@ deferred until the other chains work locally.
 
 ```
 cvtest                     # CLI entrypoint (python3, stdlib only)
+orchestrator/              # phase 2 plan/validate/schedule/aggregate (M0)
+modules/<tool>/module.json # phase 2 tool registry: ltp, nextest, perf
 cvdeploy/                  # P1 deploy lifecycle (manifest/cluster v1, run.json v3)
 schemas/                   # contract schemas: manifest/cluster v1, run v3
 docs/                      # contracts, container lane, phase 1 status, phase 2 plan
