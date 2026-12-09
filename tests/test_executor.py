@@ -284,6 +284,18 @@ class ExecutorTest(unittest.TestCase):
             self.assertIn("M2", jobs[name]["reason"])
         self.assertEqual(jobs["ltp:fs_perms_simple"]["status"], "completed")
 
+    def test_job_paths_are_safe_docker_mount_sources(self):
+        # docker -v splits on ':', so an s3-style job id must not leak into a
+        # host path; a real run died with "invalid mode" when it did.
+        self.seed_cache()
+        backend = FakeBackend()
+        lane_doc = self.run_plan(make_plan(["ltp:fs_perms_simple"]), backend)
+        suite_spec = [spec for spec in backend.specs
+                      if spec.env.get("SUITE") == "ltp:fs_perms_simple"][0]
+        for source, _target, _readonly in suite_spec.mounts:
+            self.assertNotIn(":", str(source))
+        self.assertEqual(lane_doc["status"], "completed")
+
     def test_lane_json_aggregates_run_json_statuses(self):
         self.seed_cache()
         suites = ["ltp:fs_perms_simple", "ltp:fsx"]

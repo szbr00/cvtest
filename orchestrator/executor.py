@@ -322,9 +322,9 @@ class Executor:
         return job.get("image") or self.plan.get("image")
 
     def _job_dir(self, job):
-        # The job id is the directory name so evidence maps back to the plan
-        # without a lookup; only the container name and RUN_ID need sanitizing.
-        return os.path.join(self.root, "jobs", job["id"])
+        # The directory must be safe as a docker -v source: a ':' in an s3
+        # style id (ltp:fsx) would split the mount spec into three fields.
+        return os.path.join(self.root, "jobs", _safe(job["id"]))
 
     def _name(self, job):
         return "cvtest-%s-%s" % (self.name_prefix, _safe(job["id"]))
