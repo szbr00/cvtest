@@ -22,9 +22,11 @@ for minor in 0 1 2 3 4 5 6 7; do
 done
 if ! command -v ip >/dev/null 2>&1; then
   # A repo that hangs must not eat the suite budget: bound every attempt.
-  timeout 90 dnf -y -q install iproute >/dev/null 2>&1 \
-    || timeout 90 microdnf -y install iproute >/dev/null 2>&1 \
-    || timeout 90 yum -y -q install iproute >/dev/null 2>&1 \
+  # The lane image ships without iproute and its repos are often unreachable,
+  # so this is a best-effort top-up for the few net tests that need ip.
+  timeout 30 dnf -y -q install iproute >/dev/null 2>&1 \
+    || timeout 30 microdnf -y install iproute >/dev/null 2>&1 \
+    || timeout 30 yum -y -q install iproute >/dev/null 2>&1 \
     || echo "lane: iproute2 unavailable; net tests will fail on setup" >&2
 fi
 
