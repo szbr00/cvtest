@@ -295,6 +295,91 @@ class RunnerPreconditionTest(unittest.TestCase):
             self.assertIn("not a directory", payload["error"])
 
 
+class KnownFailuresTest(unittest.TestCase):
+    def test_the_frozen_baseline_parses(self):
+        known = xfstests.load_known_failures()
+        self.assertIn("generic/035", known)
+        self.assertNotIn("generic/062", known)
+
+    def test_a_missing_baseline_means_no_known_failures(self):
+        self.assertEqual(
+            xfstests.load_known_failures("/nonexistent/known-failures.txt"),
+            set())
+
+    def test_a_bad_baseline_line_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "known-failures.txt"
+            path.write_text("# comment\n\ntests/generic/035\n", encoding="utf-8")
+            with self.assertRaises(xfstests.CurationError):
+                xfstests.load_known_failures(path)
+
+    def test_classify_splits_known_new_and_stale(self):
+        payload = xfstests.build_payload(
+            "xfstests:generic",
+            {"generic/001": "PASSED", "generic/035": "FAILED",
+             "generic/062": "FAILED"},
+            1)
+        result = xfstests.classify_failures(payload, {"generic/035", "generic/900"})
+        self.assertEqual(result["known_cases"], ["generic/035"])
+        self.assertEqual(result["new_cases"], ["generic/062"])
+        self.assertEqual(result["stale_entries"], ["generic/900"])
+
+    def test_only_new_failures_turn_the_suite_red(self):
+        known_only = xfstests.build_payload(
+            "xfstests:generic", {"generic/035": "FAILED"}, 1)
+        known_only["known_failures"] = xfstests.classify_failures(
+            known_only, {"generic/035"})
+        self.assertEqual(xfstests.suite_exit_code(known_only), 0)
+
+        with_new = xfstests.build_payload(
+            "xfstests:generic", {"generic/035": "FAILED", "generic/062": "FAILED"}, 1)
+        with_new["known_failures"] = xfstests.classify_failures(
+            with_new, {"generic/035"})
+        self.assertEqual(xfstests.suite_exit_code(with_new), 1)
+
+        timed_out = xfstests.build_payload("xfstests:generic", {}, 1,
+                                           timed_out=True)
+        self.assertEqual(xfstests.suite_exit_code(timed_out), 1)
+
+    def run_fake(self, tmp, baseline_text):
+        root = Path(tmp)
+        check = root / "check"
+        check.write_text(
+            "#!/bin/sh\n"
+            "echo 'generic/003 0s ... 0s'\n"
+            "echo 'Ran: generic/003'\n"
+            "echo 'Failures: generic/003'\n"
+            "echo 'Failed 1 of 1 tests'\n",
+            encoding="utf-8")
+        check.chmod(0o755)
+        (root / "tests" / "generic").mkdir(parents=True)
+        (root / "tests" / "generic" / "003").write_text("", encoding="utf-8")
+        curation = root / "curation.txt"
+        curation.write_text("generic/003\n", encoding="utf-8")
+        baseline = root / "known-failures.txt"
+        baseline.write_text(baseline_text, encoding="utf-8")
+        out = root / "result.json"
+        code = xfstests.main([
+            "--xfstests", str(root), "--mount", str(root),
+            "--config", str(curation), "--known-failures", str(baseline),
+            "--json", str(out)])
+        return code, json.loads(out.read_text(encoding="utf-8"))
+
+    def test_run_with_a_listed_failure_exits_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, payload = self.run_fake(tmp, "generic/003\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["status"], "completed_with_failures")
+        self.assertEqual(payload["known_failures"]["known_cases"], ["generic/003"])
+        self.assertEqual(payload["known_failures"]["new_cases"], [])
+
+    def test_run_with_an_unlisted_failure_exits_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, payload = self.run_fake(tmp, "# empty baseline\n")
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["known_failures"]["new_cases"], ["generic/003"])
+
+
 class CheckLogTest(unittest.TestCase):
     def test_the_wrapper_preamble_survives_a_shared_log(self):
         # cvdeploy opens run.log for the suite's stdout and passes the same

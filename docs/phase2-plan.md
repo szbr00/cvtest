@@ -175,6 +175,35 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
 - 校验与调度在 `orchestrator/`，单测 `tests/test_orchestrator.py`；旧
   `cvtest run`、`main_lane.py` 与 workflow 均未改动。
 
+### 3.6 镜像策略：统一基线 + 模块级可选覆盖
+
+结论：默认共用一个按 digest 固定的基线镜像，只有确实需要重依赖或与基线
+冲突的模块才声明自己的镜像；不采用“每个模块一套全量镜像”。
+
+- **基线镜像（默认）**：包含工具链、集群运行期依赖与通用测试工具，plan 的
+  `image` 同时是 build job 和所有未覆盖模块的镜像。build 产物缓存键为
+  `commit + 基线镜像 + targets`，与模块镜像无关，因此模块换镜像不会触发
+  重新编译。
+- **模块覆盖（例外）**：`module.json` 可加 `"image": "<ref>@sha256:…"`，
+  plan 只把该 digest 赋给该模块的 job；build job 仍用基线镜像。覆盖镜像必须
+  从当前基线 digest 派生（`FROM` 同一 digest），避免运行时 ABI 漂移。
+- **构建与固定**：镜像构建脚本入库（如 `tools/xfstests/Dockerfile`），构建后
+  推送到共享 registry，再把 manifest digest 回填到 module.json；本地验证可用
+  临时 registry，不把 `localhost` 引用写进契约。
+- **升级顺序**：先换基线 digest → 全模块冒烟 → 再同步覆盖镜像的 `FROM`；
+  覆盖镜像不得长期落后基线跨大版本。
+- **证据**：run.json 的 `build.image` 记录该 job 实际使用的镜像（基线或覆盖），
+  报告侧不需要区分。
+- **单模块 lane 的用法**：整个 lane 只有需要覆盖的模块时（如当前
+  xfstests-only），可直接把覆盖镜像 digest 作为 plan 的 `image`，build 与
+  suite 同镜像、build 缓存键随该 digest；多模块 lane 或希望 build 缓存跨
+  镜像复用时，才把覆盖写进 `module.json` 的 `image` 字段，让 build 继续用
+  基线。
+
+当前唯一的覆盖需求是 xfstests：基线缺 `libacl-devel`/`xfsprogs`，
+`tools/xfstests/Dockerfile` 在其上补依赖并预装固定 tag 的 xfstests。若上游
+`curvine-tests` 镜像补齐这些依赖，覆盖层即可删除，回到纯统一镜像。
+
 ## 4. 里程碑
 
 ### M0 契约与骨架
@@ -237,21 +266,50 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      xfstests 与 LTP 一起路由到同一个 suite 容器入口；容器脚本在
      `SUITE=xfstests:*` 时尝试装依赖/编译 xfstests，并生成
      `/sbin/mount.fuse.curvine`（指向 build/dist 里的 `curvine-fuse`）。
-   - **本机实跑（2026-12-09，`curvine/curvine-tests` 固定镜像）**：build 缓存
-     命中，xfstests 容器完成部署后停在 runner 的环境检查上：镜像缺
-     `libacl-devel`（configure 硬依赖 `sys/acl.h`），dnf 源不可达，payload 以
-     `check not executable`/rc=2 收尾，run.json 记 `aborted/suite_aborted`，
-     lane 判红——分发、证据与失败归因都按预期落盘。这一轮还修了两个坑：
-     dnf 忽略 SIGTERM 导致 `timeout` 不生效（改为 `timeout -k`），
-     `--mount-options` 默认值以 `-o` 开头被 argparse 当选项（改用 `=` 形式）。
-   - **待办**：镜像补齐 autoconf/automake/libtool/pkg-config/m4、
-     libuuid-devel、libacl-devel、xfsprogs-devel、xfsprogs/xfs_io、bc、attr
-     （RPM 可从 dl.rockylinux.org 直接取，dnf 源在本机不可用）；当前每个容器
-     都要重编 xfstests，镜像补齐后应改为预装；`mount.fuse.curvine` 与
-     `/dev/fuse` 的真实挂载仍待验证；10800s 预算需真实计时校准。
+   - **本机实跑（2026-12-09，固定基线镜像）**：build 缓存命中，xfstests 容器
+     完成部署后停在 runner 的环境检查上：镜像缺 `libacl-devel`（configure
+     硬依赖 `sys/acl.h`），dnf 源不可达，payload 以 `check not executable`/
+     rc=2 收尾，run.json 记 `aborted/suite_aborted`，lane 判红——分发、证据与
+     失败归因都按预期落盘。这一轮还修了两个坑：dnf 忽略 SIGTERM 导致
+     `timeout` 不生效（改为 `timeout -k`），`--mount-options` 默认值以 `-o`
+     开头被 argparse 当选项（改用 `=` 形式）。
+   - **镜像补齐（2026-12-09）**：`tools/xfstests/Dockerfile` 从基线 digest
+     派生 overlay，`fetch-xfstests-rpms.sh` 以 sha256 固定 12 个 RPM（acl/
+     attr/xfsprogs/inih/urcu/device-mapper 等），并预装 pin 住的 xfstests
+     树；本机用临时 registry 以 digest 引用验证。顺带修了安装脚本的 EXIT
+     trap 在 `set -u` 下引用已出作用域 `work` 的 bug。
+   - **FUSE 挂载模型适配（2026-12-09）**：xfstests 默认用 TEST_DEV/
+     SCRATCH_DEV 的设备名做挂载校验，而 curvine-fuse 固定 source=
+     `curvinefs`、subtype=`fuse.curvinefs`，并拒绝 `fsname=`。后果是 init
+     的 `_fs_type $TEST_DEV` 永远为空（每例都重挂 TEST_DIR），
+     `_require_scratch` 把 root 挂载误判成“scratch 已挂载”后强卸一个未挂载
+     目录并中止用例（首轮 029/030/037/062/084），设备名校验/卸载在 fuse 上
+     也永远不匹配。`tools/xfstests/xfstests-fuse.patch` 由安装脚本在编译前
+     打进固定 tag 的树：fuse 一律按挂载点判定（`findmnt -M` 且 fstype 以
+     `fuse` 开头），init 只在 TEST_DIR 确实未挂载时才挂载，卸载按挂载点
+     进行；`./check` 输出只经 stdout 落盘，避免 cvdeploy 与 runner 同时写
+     run.log。`mount.fuse.curvine` 在部署就绪后的窗口内对守护进程启动
+     失败重试（最多 3 次），并在 `/proc/mounts` 仍有条目但 `stat` 返回
+     ENOTCONN 时视为僵尸挂载、先 lazy-umount 再重挂。
+   - **known-failure 基线（2026-12-09）**：`suites/xfstests/known-failures.txt`
+     按 `generic/NNN` 逐行登记产品语义差异（与 nextest 的
+     `config/known-failures.txt` 同一思路）；runner 只对未登记的失败判红
+     （退出码 0/1），payload 增加 `known_failures`（known/new/stale 三组，
+     失败用例在 result.json/run.json 里仍保持 FAILED）。基线文件缺失视为
+     无基线、全部算新增；行格式错误按 curation 错误中止。当前仅登记 035
+     （目录 nlink 语义），062 等待单独复现后再定性。
+   - **待办**：用 overlay（含上述补丁）跑完 166 条 generic 并校准 10800s
+     预算；062 类失败按新增回归继续排查；上游 `curvine-tests` 镜像补齐
+     依赖后删除 overlay。
 2. **cvbench**：场景 manifest（curvine-cli bench + fio），替代当前只报数的
    perf profile；`--small-file-count` 等参数进场景定义，解决第一阶段
    perf metadata 超时。
+   - **状态（2026-12-09）**：perf 已独立成 job，`lanes/perf_container.sh`
+     从共享 artifact 生成 manifest、`cvdeploy up`、直接调用 `perf_runner.py`
+     （不在容器里重编），再用 `perf_merge.py` 把 report-only 的 performance
+     块并回 run.json；部署失败会落 `deploy_failed`，不会假绿。
+   - **待办**：真实跑一轮 metadata+FIO 校准 2700s 预算；场景参数进 plan；
+     再决定是否引入独立 cvbench 场景 manifest。
 3. **chaos（故障注入）**：容器内自建集群，场景声明式（kill master/worker、
    tc 网络分区、磁盘满、时钟偏移），断言恢复与一致性；作为独立模块，默认
    不进 nightly，先手动/周级触发。
@@ -259,7 +317,7 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
    接入 cargo nextest 全量 + fmt/clippy 门禁，作为 `module: curvine-ci`。
    - **状态（2026-12-09）**：现有 `nextest` 模块已独立成 job，不再寄生在
      LTP suite 容器里。executor 用 `lanes/nextest_container.sh` 起一个无集群、
-     非 privileged 的容器；`lanes/nextest_run_json.py` 先铺 v3 `run.json`
+     非 privileged 的容器；`lanes/run_json_seed.py` 先铺 v3 `run.json`
      骨架，再复用 known-failures 分类与 `nextest_merge.py` 合并。
    - **本机实跑（2026-12-09）**：`core` 构建一次后，nextest job 跑完
      workspace 4020 个用例（4009 通过、11 个已知失败、0 新增），

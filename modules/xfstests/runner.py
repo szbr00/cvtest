@@ -13,7 +13,9 @@ writes for LTP:
       "passed_count": n, "failed_count": n, "skipped_count": n,
       "total_count": n, "success_rate": f,
       "counts": {"total": n, "passed": n, "failed": n, "skipped": n},
-      "test_cases": [{"name": "generic/001", "status": "PASSED|FAILED|SKIPPED"}]
+      "test_cases": [{"name": "generic/001", "status": "PASSED|FAILED|SKIPPED"}],
+      "known_failures": {"file": "...", "known_cases": [],
+                         "new_cases": [], "stale_entries": []}
     }
 
 `success_rate` is the LTP payload's percentage (0..100); the lane converts
@@ -25,6 +27,11 @@ Curation is frozen in suites/xfstests/generic-fuse.txt; the rule that produced
 it lives in suites/xfstests/fuse-exclude.txt and is re-implemented here by
 `select_generic_tests()` (`--list --filter`), so the list can be audited and
 regenerated against an installed tree.
+
+Failures listed in suites/xfstests/known-failures.txt are accepted
+(product-visible FUSE semantics), so the exit code stays 0 for them; any
+unlisted failure is a new regression and exits 1, mirroring the nextest
+baseline (tools/known_failures.py).
 """
 
 import argparse
@@ -45,6 +52,7 @@ DEFAULT_SUITE = "xfstests:generic"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CURATION = REPO_ROOT / "suites" / "xfstests" / "generic-fuse.txt"
 RULES = REPO_ROOT / "suites" / "xfstests" / "fuse-exclude.txt"
+KNOWN = REPO_ROOT / "suites" / "xfstests" / "known-failures.txt"
 
 TEST_RE = re.compile(r"^generic/(\d+)$")
 BEGIN_RE = re.compile(r"^[ \t]*_begin_fstest[ \t]+([^\n]*)", re.MULTILINE)
@@ -104,6 +112,48 @@ def load_curation(path=CURATION):
                                 % (path, number, raw.strip()))
         tests.append(_canonical(line))
     return sorted(set(tests), key=_sort_key)
+
+
+def load_known_failures(path=KNOWN):
+    """Read the accepted-failure baseline; one generic/NNN per line.
+
+    A missing file means no baseline: every failure counts as new. Blank
+    lines and '#' comments are ignored, same as the curation file.
+    """
+    try:
+        lines = _read(path).splitlines()
+    except FileNotFoundError:
+        return set()
+    except OSError as exc:
+        raise CurationError("cannot read known failures %s: %s" % (path, exc))
+    known = set()
+    for number, raw in enumerate(lines, 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if len(line.split()) != 1 or not TEST_RE.match(line):
+            raise CurationError("%s:%d: expected one generic/NNN, got %r"
+                                % (path, number, raw.strip()))
+        known.add(_canonical(line))
+    return known
+
+
+def classify_failures(payload, known):
+    """Split failed cases into accepted (baseline) and new ones."""
+    failed = [case["name"] for case in payload.get("test_cases", [])
+              if case.get("status") == "FAILED"]
+    accepted = sorted((name for name in failed if name in known), key=_sort_key)
+    new = sorted((name for name in failed if name not in known), key=_sort_key)
+    stale = sorted(known - set(failed), key=_sort_key)
+    return {"known_cases": accepted, "new_cases": new, "stale_entries": stale}
+
+
+def suite_exit_code(payload):
+    """Red only for new failures; baseline entries keep the lane green."""
+    if payload.get("status") in ("error", "timed_out"):
+        return 1
+    known = payload.get("known_failures") or {}
+    return 1 if known.get("new_cases") else 0
 
 
 def load_rules(path=RULES):
@@ -441,6 +491,11 @@ def run_suite(args):
     if args.timeout < 0:
         return failed("--timeout must be >= 0 (0 disables the deadline)")
 
+    try:
+        known = load_known_failures(args.known_failures)
+    except CurationError as exc:
+        return failed(str(exc))
+
     if args.filter:
         try:
             tests = select_generic_tests(root, load_rules(args.rules))
@@ -492,14 +547,20 @@ def run_suite(args):
     payload = build_payload(suite, cases, return_code, log_path,
                             _duration_ms(started), timed_out=timed_out,
                             tool_version=tool_version(root))
+    payload["known_failures"] = dict(
+        file=str(args.known_failures), **classify_failures(payload, known))
     _write_json(args.json, payload)
     print("[cvtest] %s: %d passed, %d failed, %d skipped (rc=%d)"
           % (suite, payload["counts"]["passed"], payload["counts"]["failed"],
              payload["counts"]["skipped"], return_code))
+    blocked = payload["known_failures"]
+    if blocked["known_cases"] or blocked["new_cases"]:
+        print("[cvtest] %s: %d known, %d new, %d stale baseline entries"
+              % (suite, len(blocked["known_cases"]), len(blocked["new_cases"]),
+                 len(blocked["stale_entries"])))
     if args.json:
         print("[cvtest] JSON written to %s" % args.json)
-    exit_code = 1 if timed_out or payload["counts"]["failed"] else 0
-    return payload, exit_code
+    return payload, suite_exit_code(payload)
 
 
 def _slug(value):
@@ -530,6 +591,10 @@ def main(argv=None):
                         help="curated test list (default suites/xfstests/generic-fuse.txt)")
     parser.add_argument("--rules", default=str(RULES),
                         help="exclusion rules for --filter (default suites/xfstests/fuse-exclude.txt)")
+    parser.add_argument("--known-failures", default=str(KNOWN),
+                        help="accepted-failure baseline, one generic/NNN per line "
+                             "(default suites/xfstests/known-failures.txt; a missing "
+                             "file means every failure is new)")
     parser.add_argument("--filter", action="store_true",
                         help="derive the test list from the installed tree and --rules")
     parser.add_argument("--list", action="store_true",
