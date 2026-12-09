@@ -318,7 +318,9 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
    - **状态（2026-12-09）**：perf 已独立成 job，`lanes/perf_container.sh`
      从共享 artifact 生成 manifest、`cvdeploy up`、直接调用 `perf_runner.py`
      （不在容器里重编），再用 `perf_merge.py` 把 report-only 的 performance
-     块并回 run.json；部署失败会落 `deploy_failed`，不会假绿。
+     块并回 run.json；部署失败会落 `deploy_failed`，不会假绿。run.json 种子
+     改为 `aborted`，`perf_merge.py` 合并成功后才写 `passed`，容器在部署或
+     测量中途被杀也判红。
    - **待办**：真实跑一轮 metadata+FIO 校准 2700s 预算；场景参数进 plan；
      再决定是否引入独立 cvbench 场景 manifest。
 3. **chaos（故障注入）**：容器内自建集群，场景声明式（kill master/worker、
@@ -349,10 +351,9 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      suite 条目 3 条均 passed。clippy 的 C++ 依赖重编是首跑主要耗时，后续
      复用 `/workspace/target` 后显著下降。
    - **待办**：nextest job 目前用 `ci-no-ufs`/fault-injection 默认 profile，
-     等 plan 契约能携带模块参数后再下沉到 plan；perf 的 run.json 仍是先铺
-     `passed`，被 kill 时存在同样的假绿口子，下一轮统一改成 `aborted` 种子；
-     容器内 cargo registry/rustup 工具链无宿主缓存卷，每个 job 冷启动都要
-     重下（约 2–3 分钟、数百 MB），后续考虑挂共享缓存目录。
+     等 plan 契约能携带模块参数后再下沉到 plan；容器内 cargo
+     registry/rustup 工具链无宿主缓存卷，每个 job 冷启动都要重下（约 2–3
+     分钟、数百 MB），后续考虑挂共享缓存目录。
 5. **验收**：每个模块可单独运行并可按需并入 nightly；报告按 `tool` 分组；
    known-failure 基线支持 per-tool。
 

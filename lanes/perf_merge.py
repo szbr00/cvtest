@@ -189,7 +189,7 @@ def _write(path, data):
 
 
 def merge(profile_json, run_json, perf_dir):
-    """Attach the fragment's performance block to run.json and return it."""
+    """Attach the performance block and replace the seed with the job verdict."""
     with open(profile_json, "r", encoding="utf-8") as handle:
         profile = json.load(handle)
     if not isinstance(profile, dict) or not isinstance(profile.get("performance"), dict):
@@ -205,6 +205,13 @@ def merge(profile_json, run_json, perf_dir):
     if not isinstance(run, dict):
         raise ValueError("run.json is not an object")
     run["performance"] = block
+    # Reaching the merge means the job deployed and measured, so the aborted
+    # seed becomes the job verdict. Measurement rows stay report-only: their
+    # status lives in the performance block, never in the run status. A real
+    # failure already recorded in run.json is preserved.
+    if run.get("status") in (None, "passed", "aborted"):
+        run["status"] = "passed"
+        run["failure_attribution"] = None
 
     artifacts = run.get("artifacts")
     artifacts = list(artifacts) if isinstance(artifacts, list) else []

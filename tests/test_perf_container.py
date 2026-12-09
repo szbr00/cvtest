@@ -37,6 +37,11 @@ class PerfContainerTest(unittest.TestCase):
         self.assertIn("--status deploy_failed", self.text)
         self.assertIn("--status failed", self.text)
 
+    def test_a_killed_container_does_not_look_green(self):
+        # The initial seed must be aborted; perf_merge writes the verdict once
+        # the measurement is in, so a kill mid-measurement stays red.
+        self.assertIn("--status aborted", self.text)
+
 
 if __name__ == "__main__":
     unittest.main()

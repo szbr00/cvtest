@@ -17,7 +17,10 @@ mkdir -p "$perf_dir"
 # A rerun must not inherit a previous measurement.
 rm -f "$perf_dir/profile.json" "$perf_dir/manifest.json"
 
-python3 /cvtest/lanes/run_json_seed.py --out "$run_dir/run.json"
+# Seeded aborted, not passed: a container killed during deploy or measurement
+# leaves this file behind and must read as red. perf_merge.py replaces it with
+# the job verdict once the measurement has been merged.
+python3 /cvtest/lanes/run_json_seed.py --out "$run_dir/run.json" --status aborted
 
 python3 /cvtest/lanes/profile_manifest.py \
   --repo /workspace \

@@ -96,6 +96,33 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(block["gate_mode"], "report_only")
         self.assertEqual(self._run()["status"], "passed")
 
+    def test_the_aborted_seed_becomes_the_job_verdict(self):
+        # A container killed before the merge leaves the aborted seed; reaching
+        # the merge proves the job deployed and measured.
+        self._write(self.run_json, {
+            "status": "aborted",
+            "failure_attribution": {
+                "phase": "suite", "reason": "suite_aborted", "message": "aborted"},
+            "artifacts": [],
+        })
+        self._write(self.profile_json, fragment(status="failed"))
+        perf_merge.merge(self.profile_json, self.run_json, self.perf_dir)
+        run = self._run()
+        self.assertEqual(run["status"], "passed")
+        self.assertIsNone(run["failure_attribution"])
+
+    def test_a_recorded_failure_status_is_not_overwritten(self):
+        self._write(self.run_json, {
+            "status": "deploy_failed",
+            "failure_attribution": {"phase": "deploy",
+                                    "reason": "process_start_failed",
+                                    "message": "no master"},
+            "artifacts": [],
+        })
+        self._write(self.profile_json, fragment())
+        perf_merge.merge(self.profile_json, self.run_json, self.perf_dir)
+        self.assertEqual(self._run()["status"], "deploy_failed")
+
     def test_invalid_rows_are_dropped(self):
         self._write(self.profile_json, fragment(metadata=[
             {"item": "lowercase", "value": 1},
