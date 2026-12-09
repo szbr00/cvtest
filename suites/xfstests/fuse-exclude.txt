@@ -139,6 +139,11 @@ group unshare
 group idmapped
 require _require_unshare
 require _require_idmapped_mounts
+# 294 and 306 remount TEST read-only and then assert EROFS. The FUSE mount
+# helper cannot apply remount options, so the mount silently stays rw and
+# both fail on the assertion rather than on the product.
+test generic/294
+test generic/306
 
 # --- encryption, verity, casefold, capabilities, atomic writes -------------
 group verity
