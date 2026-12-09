@@ -104,6 +104,18 @@ class ValidateTest(unittest.TestCase):
         self.assertTrue(self.errors(
             lambda data: data["revision"].update(commit="abc")))
 
+    def test_a_tagged_image_is_rejected(self):
+        # cvdeploy only accepts digest-pinned images; catch it at plan time
+        # instead of inside the first container.
+        def tag_image(data):
+            data["image"] = "registry/curvine-test:1"
+            for job in data["jobs"]:
+                if job["image"] is None:
+                    job["image"] = "registry/curvine-test:1"
+
+        errors = self.errors(tag_image)
+        self.assertTrue(any("digest" in error for error in errors), errors)
+
     def test_duplicate_job_id(self):
         self.assertTrue(self.errors(
             lambda data: data["jobs"][2].update(id=data["jobs"][1]["id"])))

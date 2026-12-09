@@ -16,6 +16,9 @@ BUILD_BUDGET = 3600
 MAX_CONCURRENCY = 32
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 JOB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,63}$")
+# cvdeploy records the image in run.json and only accepts a digest, so a tag
+# here would fail deep inside the first container.
+IMAGE_RE = re.compile(r"^(sha256:[0-9a-f]{64}|[^\s@]+@sha256:[0-9a-f]{64})$")
 KINDS = ("build", "suite", "test", "perf")
 
 
@@ -122,8 +125,12 @@ def validate(data, registry=None):
             bad("revision.repo must be a non-empty string when present")
 
     image = data.get("image")
-    if image is not None and not (isinstance(image, str) and image):
-        bad("image must be a non-empty string or null")
+    if image is not None:
+        if not (isinstance(image, str) and image):
+            bad("image must be a non-empty string or null")
+        elif not IMAGE_RE.match(image):
+            bad("image must be pinned by sha256 digest "
+                "(<ref>@sha256:<64 hex> or sha256:<64 hex>)")
 
     concurrency = data.get("concurrency")
     if not (_positive_int(concurrency) and concurrency <= MAX_CONCURRENCY):
@@ -202,8 +209,11 @@ def validate(data, registry=None):
         if not _positive_int(job.get("max_parallel")):
             bad("%s.max_parallel must be a positive integer" % label)
         job_image = job.get("image")
-        if job_image is not None and not (isinstance(job_image, str) and job_image):
-            bad("%s.image must be a non-empty string or null" % label)
+        if job_image is not None:
+            if not (isinstance(job_image, str) and job_image):
+                bad("%s.image must be a non-empty string or null" % label)
+            elif not IMAGE_RE.match(job_image):
+                bad("%s.image must be pinned by sha256 digest" % label)
         depends_on = job.get("depends_on")
         if not (isinstance(depends_on, list)
                 and all(isinstance(dep, str) for dep in depends_on)):
