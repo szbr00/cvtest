@@ -226,6 +226,15 @@ def _csv(items):
     return values
 
 
+def _resources(memory, cpus):
+    resources = {}
+    if memory:
+        resources["memory"] = str(memory).strip()
+    if cpus:
+        resources["cpus"] = str(cpus).strip()
+    return resources or None
+
+
 def cmd_plan(args):
     try:
         registry = module_registry.load_registry(REPO_ROOT)
@@ -247,7 +256,8 @@ def cmd_plan(args):
     try:
         data = lane_plan.build_plan(
             registry, _csv(args.module), _csv(args.suite), args.commit,
-            repo=args.repo, image=args.image, concurrency=args.concurrency)
+            repo=args.repo, image=args.image, concurrency=args.concurrency,
+            resources=_resources(args.memory, args.cpus))
     except module_registry.ContractError as exc:
         return fail(str(exc))
     errors = lane_plan.validate(data, registry)
@@ -371,6 +381,10 @@ def main():
     plan.add_argument("--image", default=None, help="default image for jobs")
     plan.add_argument("--concurrency", type=int, default=2,
                       help="maximum containers started together (default 2)")
+    plan.add_argument("--memory", default=None,
+                      help="per-container memory limit, e.g. 8g (default: runtime)")
+    plan.add_argument("--cpus", default=None,
+                      help="per-container CPU limit, e.g. 4 or 1.5 (default: runtime)")
     plan.add_argument("--check", metavar="PLAN",
                       help="validate an existing plan.json instead of building one")
     plan.add_argument("--out", help="also write the plan to this path")

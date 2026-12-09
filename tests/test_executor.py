@@ -122,6 +122,23 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(build, {"name": "build", "status": "completed", "cached": True})
         self.assertEqual(lane["status"], "completed")
 
+    def test_plan_resources_reach_every_container(self):
+        self.seed_cache()
+        doc = plan.build_plan(
+            REGISTRY, ["ltp"], ["ltp:fs_perms_simple"], COMMIT,
+            image=IMAGE, resources={"memory": "8g", "cpus": "1.5"})
+        backend = FakeBackend()
+        self.run_plan(doc, backend)
+        self.assertEqual([(spec.memory, spec.cpus) for spec in backend.specs],
+                         [("8g", "1.5")])
+
+    def test_a_plan_without_resources_leaves_the_runtime_defaults(self):
+        self.seed_cache()
+        backend = FakeBackend()
+        self.run_plan(make_plan(["ltp:fs_perms_simple"]), backend)
+        self.assertEqual([(spec.memory, spec.cpus) for spec in backend.specs],
+                         [(None, None)])
+
     def test_a_cache_with_unusable_provenance_is_rebuilt(self):
         cache = self.seed_cache()
         (Path(cache) / "dist" / "build-version").write_text(
@@ -518,8 +535,15 @@ class DockerArgvTest(unittest.TestCase):
         argv = docker.argv(self.spec(privileged=False, fuse=False, timeout=None))
         self.assertNotIn("--privileged", argv)
         self.assertNotIn("--device", argv)
+        self.assertNotIn("--memory", argv)
+        self.assertNotIn("--cpus", argv)
         self.assertNotEqual(argv[0], "timeout")
         self.assertEqual(argv[0], "docker")
+
+    def test_resource_limits_become_docker_flags(self):
+        argv = docker.argv(self.spec(memory="8g", cpus="1.5"))
+        self.assertEqual(argv[argv.index("--memory") + 1], "8g")
+        self.assertEqual(argv[argv.index("--cpus") + 1], "1.5")
 
 
 class CliTest(unittest.TestCase):

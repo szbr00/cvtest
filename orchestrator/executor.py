@@ -79,6 +79,11 @@ class Executor:
         self.cache_hit = False
         self.dirty = False
         self.name_prefix = lane_plan.digest(plan)[:8]
+        self.resources = dict(plan.get("resources") or {})
+
+    def _limits(self):
+        return {"memory": self.resources.get("memory"),
+                "cpus": self.resources.get("cpus")}
 
     def run(self):
         for job in self.plan["jobs"]:
@@ -153,6 +158,7 @@ class Executor:
             fuse=False,
             timeout=int(job["budget"]),
             name=self._name(job),
+            **self._limits(),
         )
         result = self.backend.run(spec, log_path=log_path)
         if result.timed_out:
@@ -244,6 +250,7 @@ class Executor:
             fuse=bool(job.get("deploy")),
             timeout=budget,
             name=self._name(job),
+            **self._limits(),
         )
         result = self.backend.run(spec, log_path=os.path.join(work, "job.log"))
         if self._run_json(job_dir, safe_id) is not None:
@@ -302,6 +309,7 @@ class Executor:
             fuse=False,
             timeout=budget,
             name=self._name(job),
+            **self._limits(),
         )
         result = self.backend.run(spec, log_path=os.path.join(work, "job.log"))
         if self._run_json(job_dir, safe_id) is not None:
@@ -352,6 +360,7 @@ class Executor:
             fuse=False,
             timeout=budget,
             name=self._name(job),
+            **self._limits(),
         )
         result = self.backend.run(spec, log_path=os.path.join(work, "job.log"))
         if self._run_json(job_dir, safe_id) is not None:
@@ -403,6 +412,7 @@ class Executor:
             fuse=True,
             timeout=budget,
             name=self._name(job),
+            **self._limits(),
         )
         result = self.backend.run(spec, log_path=os.path.join(work, "job.log"))
         if self._run_json(job_dir, safe_id) is not None:

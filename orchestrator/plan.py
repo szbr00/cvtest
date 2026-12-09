@@ -20,10 +20,14 @@ JOB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,63}$")
 # here would fail deep inside the first container.
 IMAGE_RE = re.compile(r"^(sha256:[0-9a-f]{64}|[^\s@]+@sha256:[0-9a-f]{64})$")
 KINDS = ("build", "suite", "test", "perf")
+# Docker --memory/--cpus spellings, kept narrow so a typo fails in the plan
+# instead of at `docker run`.
+MEMORY_RE = re.compile(r"^[0-9]+[bkmg]?$")
+CPUS_RE = re.compile(r"^[0-9]+(\.[0-9]+)?$")
 
 
 def build_plan(registry, modules, suites=None, commit="", repo="",
-               image=None, concurrency=2):
+               image=None, concurrency=2, resources=None):
     """Plan one lane: a shared build job, then each selected module's jobs."""
     names = registry_mod.select(registry, modules)
     chosen = registry_mod.select_suites(registry, names, suites)
@@ -84,6 +88,7 @@ def build_plan(registry, modules, suites=None, commit="", repo="",
         "concurrency": concurrency,
         "modules": names,
         "jobs": jobs,
+        **({"resources": resources} if resources else {}),
     }
 
 
@@ -144,6 +149,25 @@ def validate(data, registry=None):
     concurrency = data.get("concurrency")
     if not (_positive_int(concurrency) and concurrency <= MAX_CONCURRENCY):
         bad("concurrency must be an integer in 1..%d" % MAX_CONCURRENCY)
+
+    resources = data.get("resources")
+    if resources is not None:
+        if not isinstance(resources, dict):
+            bad("resources must be an object")
+        else:
+            unknown = set(resources) - {"memory", "cpus"}
+            if unknown:
+                bad("resources has unknown keys: %s" % ", ".join(sorted(unknown)))
+            memory = resources.get("memory")
+            if memory is not None and not (
+                    isinstance(memory, str) and MEMORY_RE.match(memory)
+                    and int(memory.rstrip("bkmg")) > 0):
+                bad("resources.memory must look like '8g', '512m' or '1073741824'")
+            cpus = resources.get("cpus")
+            if cpus is not None and not (
+                    isinstance(cpus, str) and CPUS_RE.match(cpus)
+                    and float(cpus) > 0):
+                bad("resources.cpus must be a positive number like '4' or '1.5'")
 
     modules = data.get("modules")
     if not (isinstance(modules, list) and modules

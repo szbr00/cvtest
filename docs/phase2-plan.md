@@ -79,8 +79,9 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
 
 - **`plan.json`（输入）**：revision（public repo + commit）、模块与 suite 选择、
   job DAG、每个 job 的预算、镜像、`max_parallel`、模块参数（`params`，字符串
-  键值，如 nextest 的 profile/features、curvine-ci 的 jobs）与并发上限。
-  确定性产物：同样输入字节一致，digest 标识一晚的工作。
+  键值，如 nextest 的 profile/features、curvine-ci 的 jobs）、并发上限与可选
+  `resources`（`memory`/`cpus`，Docker `--memory`/`--cpus` 语法，作用于全部
+  容器）。确定性产物：同样输入字节一致，digest 标识一晚的工作。
 - **`run.json` v3（不变）**：每个 suite 一个，容器内由 cvdeploy 写，保持现契约。
 - **`lane.json`（新增，聚合）**：
   `{"schema_version": 1, "status": "completed|known_failures|failed|empty",
@@ -245,9 +246,15 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
   `package_version`/commit）；重跑复用上一轮 `run.json` 造成假绿
   （现每次先清证据）；`SKIP_BUILD` 下仍探测 `rustc -Vv` 导致每容器重装
   rustup（现记 `prebuilt`）；cvdeploy 要求 digest，plan 校验已提前拦截 tag。
-  **待办**：nightly 11-job 全量实跑；`--memory`/`--cpus` 与 Step Summary；
+  **待办**：nightly 11-job 全量实跑；Step Summary；
   `lane run` 期间不要编辑宿主机挂载的 `/lane` 脚本（bash 会读到改动后的
   文件，后续可改为按 plan 快照脚本）。
+
+  **资源上限（2026-12-09）**：`cvtest plan --memory 8g --cpus 4` 把
+  `resources` 写进 plan，校验期只接受 Docker 语法（`--memory` 如 `512m`/`8g`/
+  字节数，`--cpus` 正数）；executor 对 build 与全部 suite/test/perf 容器统一
+  下发 `--memory`/`--cpus`，未设置时保持运行时默认。用于压低 nightly 并发时
+  的 oomd 风险。
 
 ### M2 工具模块扩展
 

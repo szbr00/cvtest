@@ -18,7 +18,8 @@ def make_plan(module_names=("ltp",), suites=None, **kwargs):
     return plan.build_plan(
         REGISTRY, list(module_names), suites, kwargs.get("commit", COMMIT),
         repo=kwargs.get("repo", ""), image=kwargs.get("image"),
-        concurrency=kwargs.get("concurrency", 2))
+        concurrency=kwargs.get("concurrency", 2),
+        resources=kwargs.get("resources"))
 
 
 class RegistryTest(unittest.TestCase):
@@ -200,6 +201,20 @@ class ValidateTest(unittest.TestCase):
         self.assertTrue(self.errors(
             lambda data: data.update(concurrency=0)))
 
+    def test_resource_limits_are_carried_and_validated(self):
+        data = make_plan(resources={"memory": "8g", "cpus": "1.5"})
+        self.assertEqual(data["resources"], {"memory": "8g", "cpus": "1.5"})
+        self.assertEqual(plan.validate(data, REGISTRY), [])
+        self.assertNotIn("resources", make_plan())
+
+    def test_bad_resources_are_rejected(self):
+        for resources in ({"memory": "8G"}, {"memory": "big"},
+                          {"memory": 0}, {"cpus": "0"}, {"cpus": "fast"},
+                          {"swap": "1g"}, ["8g"]):
+            with self.subTest(resources=resources):
+                self.assertTrue(self.errors(
+                    lambda data, value=resources: data.update(resources=value)))
+
     def test_unknown_module_listed(self):
         self.assertTrue(self.errors(
             lambda data: data["modules"].append("ghost")))
@@ -323,6 +338,20 @@ class CliTest(unittest.TestCase):
     def test_plan_rejects_a_short_commit(self):
         proc = self.cvtest("plan", "--module", "ltp", "--commit", "abc")
         self.assertEqual(proc.returncode, 2)
+
+    def test_plan_carries_resource_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "plan.json")
+            proc = self.cvtest(
+                "plan", "--module", "ltp", "--suite", "ltp:posix-cv-smoke",
+                "--commit", COMMIT, "--memory", "8g", "--cpus", "1.5",
+                "--out", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(Path(out).read_text())
+            self.assertEqual(data["resources"], {"memory": "8g", "cpus": "1.5"})
+            bad = self.cvtest("plan", "--module", "ltp", "--commit", COMMIT,
+                              "--memory", "lots")
+            self.assertEqual(bad.returncode, 2)
 
     def test_lane_run_dry_run_prints_waves(self):
         with tempfile.TemporaryDirectory() as tmp:

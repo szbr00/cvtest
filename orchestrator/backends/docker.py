@@ -31,6 +31,10 @@ def argv(spec):
         cmd.append("--privileged")
     if spec.fuse:
         cmd += ["--device", "/dev/fuse"]
+    if spec.memory:
+        cmd += ["--memory", spec.memory]
+    if spec.cpus:
+        cmd += ["--cpus", spec.cpus]
     for sysctl in SYSCTLS:
         cmd += ["--sysctl", sysctl]
     for source, target, readonly in spec.mounts:

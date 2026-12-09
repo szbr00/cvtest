@@ -19,6 +19,9 @@ class JobSpec:
     env: dict = dataclasses.field(default_factory=dict)
     privileged: bool = False
     fuse: bool = False
+    # Docker-style limits ("8g", "4"); None leaves the runtime default.
+    memory: str = None
+    cpus: str = None
     timeout: int = None
     name: str = None
     workdir: str = "/workspace"
