@@ -22,8 +22,9 @@ def make_plan(module_names=("ltp",), suites=None, **kwargs):
 
 
 class RegistryTest(unittest.TestCase):
-    def test_the_three_phase_one_tools_are_registered(self):
-        self.assertEqual(sorted(REGISTRY), ["ltp", "nextest", "perf"])
+    def test_the_phase_one_tools_and_phase_two_xfstests_are_registered(self):
+        self.assertEqual(sorted(REGISTRY),
+                         ["ltp", "nextest", "perf", "xfstests"])
 
     def test_ltp_suites_match_the_current_nightly_plan(self):
         self.assertEqual(REGISTRY["ltp"]["suites"], [
