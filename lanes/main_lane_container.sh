@@ -114,16 +114,23 @@ esac
 
 python3 - "$MANIFEST" <<'PY'
 import json
+import os
 import subprocess
 import sys
 
 path = sys.argv[1]
-toolchain = subprocess.run(
-    ["rustc", "-Vv"], stdout=subprocess.PIPE, text=True, check=False
-).stdout.splitlines()
+if os.environ.get("SKIP_BUILD") == "1":
+    # The build job already recorded the toolchain; probing it here makes
+    # every suite container reinstall rustup for a value nobody reads.
+    toolchain = "prebuilt"
+else:
+    lines = subprocess.run(
+        ["rustc", "-Vv"], stdout=subprocess.PIPE, text=True, check=False
+    ).stdout.splitlines()
+    toolchain = lines[0].strip() if lines else "unknown"
 with open(path, "r", encoding="utf-8") as handle:
     manifest = json.load(handle)
-manifest["build"]["toolchain"] = toolchain[0].strip() if toolchain else "unknown"
+manifest["build"]["toolchain"] = toolchain
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(manifest, handle, indent=2)
     handle.write("\n")
