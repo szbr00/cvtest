@@ -193,6 +193,15 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
   - 只跑 `ltp:fs_perms_simple` 时不再触发 nextest/perf，墙钟显著低于当前整晚；
   - 两个 suite 并发执行，各自 `run.json` v3 不变、证据目录互不干扰；
   - 默认 nightly plan 的覆盖与现状等价（8 个 LTP suite + nextest + perf）。
+- **状态（2026-12-09）**：执行器已落地（`orchestrator/executor.py`、
+  `artifact.py`、`backends/docker.py`，`lane run` 不再要求 `--dry-run`）。
+  build job 产出按 `commit+image+targets` 内容寻址的 dist，每个 job 拿独立可写
+  副本并以 `SKIP_BUILD=1` 起容器；wave 并发受 `concurrency` 与模块
+  `max_parallel` 约束；单 job 失败不终止其他 job；`run.json` 的 `passed`
+  归一为 `completed` 写入 `lane.json`。未接 runner 的模块（nextest/perf）在
+  M2 runner 到位前显式失败，不会伪装成跳过/通过。**待办**：本机真实 docker
+  跑通一次单 suite 与 nightly（需 root + FUSE）；`--memory`/`--cpus` 与
+  Step Summary 尚未做。
 
 ### M2 工具模块扩展
 
