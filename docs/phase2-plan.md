@@ -259,7 +259,7 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      （commit `51346b3…`，已对上游 tag 解引用校验），
      `tools/xfstests/install-xfstests.sh` 装机并写版本标记；
      `suites/xfstests/fuse-exclude.txt` 为规则集、`generic-fuse.txt` 为冻结的
-     166 条清单，`modules/xfstests/runner.py` 用同一规则复算并逐条对齐；
+     163 条清单，`modules/xfstests/runner.py` 用同一规则复算并逐条对齐；
      解析 `./check` 汇总段输出与 LTP 同形的 per-suite JSON。
      `cvtest run` 已按 `--suite xfstests:*` 分发到该 runner（参数含
      `--xfstests/--scratch/--fuse-subtype/--mount-options`），executor 把
@@ -297,10 +297,21 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      （退出码 0/1），payload 增加 `known_failures`（known/new/stale 三组，
      失败用例在 result.json/run.json 里仍保持 FAILED）。基线文件缺失视为
      无基线、全部算新增；行格式错误按 curation 错误中止。当前仅登记 035
-     （目录 nlink 语义），062 等待单独复现后再定性。
-   - **待办**：用 overlay（含上述补丁）跑完 166 条 generic 并校准 10800s
-     预算；062 类失败按新增回归继续排查；上游 `curvine-tests` 镜像补齐
-     依赖后删除 overlay。
+     （目录 nlink 语义）；062/089 等已确认属产品缺陷，保持红灯不在基线。
+   - **本机实跑（2026-12-09，overlay 镜像）**：166 条 generic 全量跑完
+     （75.7 分钟，103 passed / 13 failed / 50 skipped）。13 个失败逐个回放：
+     干净集群单用例复现后 062（3/3）、089（3/3，另有 t_mtab 锁舞探针 5/5）、
+     363（2/2）、451（2/2）、504（2/2）、795（1/1）稳定复现且签名与套件
+     一致，属产品侧（path 解析的 setattr、path-keyed POSIX 锁、fsx 数据损坏、
+     读缓存陈旧、锁信息丢失、cp EEXIST）；035 为目录 nlink 语义差异（基线）；
+     294/306（remount,ro 无效）与 732（双挂载共享 superblock 前提不成立）
+     为 harness/模型问题，已按 test 规则显式排除；354 在干净环境 2/2 通过，
+     系中途 kill 346 后的残留污染；346 的 holetest 是吞吐问题（无 writeback
+     合批、单写者串行，约 385 写/s）而非挂死；707 为 rename 压力下的竞态
+     （2 轮 1 失败 1 通过）。
+   - **待办**：用 163 条清单重跑全量并按 346 的完整耗时校准 SUITE_BUDGET；
+     062/089/363/451/504/795 作为产品缺陷跟踪，修复后自然退出失败集；
+     上游 `curvine-tests` 镜像补齐依赖后删除 overlay。
 2. **cvbench**：场景 manifest（curvine-cli bench + fio），替代当前只报数的
    perf profile；`--small-file-count` 等参数进场景定义，解决第一阶段
    perf metadata 超时。

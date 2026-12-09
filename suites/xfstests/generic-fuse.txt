@@ -23,7 +23,7 @@
 # The runner passes these ids to ./check and maps the summary into the cvtest
 # JSON payload (test_cases PASSED/FAILED/SKIPPED).
 #
-# 164 tests.
+# 163 tests.
 generic/001
 generic/002
 generic/005
@@ -172,7 +172,6 @@ generic/701
 generic/706
 generic/707
 generic/728
-generic/732
 generic/736
 generic/747
 generic/754

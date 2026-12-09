@@ -144,6 +144,11 @@ require _require_idmapped_mounts
 # both fail on the assertion rather than on the product.
 test generic/294
 test generic/306
+# 732 mounts the same export at two points and assumes both share one
+# superblock (upstream excludes nfs/overlay/tmpfs for the same reason). Each
+# helper mount here is its own daemon session, so the premise does not hold;
+# mv then reports "are the same file" for distinct paths.
+test generic/732
 
 # --- encryption, verity, casefold, capabilities, atomic writes -------------
 group verity
