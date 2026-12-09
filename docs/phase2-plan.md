@@ -329,6 +329,27 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
    - **清单调整（2026-12-09）**：346 按 harness/性能例外加入
      `fuse-exclude.txt` 并移出冻结清单（163 → 162），单独跟踪；上一轮
      非 346 部分耗时约 47 分钟，162 条在 10800 s 预算内可完整跑完。
+   - **全量重跑结果（2026-12-09 夜，162 清单）**：build 缓存命中，deploy+
+     readiness 15.7 s，suite 43.2 分钟完整跑完 162 例（104 passed / 8 failed /
+     50 skipped），run.json 归因 `suite_failed`（退出码 1）。失败集与上一次
+     全量（overlay4，166 例）完全一致：035（基线）+ 062/089/363/451/504/707/
+     795；上一轮失败的 354 本轮通过（干净环境已 2/2，属偶发），294/306/346/
+     732 已按规则移出清单。逐例签名：
+     - 062：`touch $TEST_DIR/syscalltest` 在 O_CREAT 后 utimensat 返回 ENOENT，
+       随后 setfattr 亦 ENOENT（path 解析的 setattr 缺陷）。同一 root 同时被
+       deploy 与 scratch 两个 FUSE 挂载，`syscalltest` 会出现在 scratch 清单，
+       因此本用例同时叠加 harness 隔离问题，暂不进基线。
+     - 089：t_mtab 对已 unlink 的硬链接做 `fcntl(F_SETLKW)`，FUSE 返回 ENOENT。
+     - 363：fsx（mmap/fallocate/write）最终读回 `READ BAD DATA`。
+     - 451：缓冲读与异步 O_DIRECT 写并发，读到陈旧页缓存。
+     - 504：flock 后 `/proc/locks` 无该文件锁记录。
+     - 707：目录被并发 rename 时在其中创建文件报 ENOENT（竞态，1/2 轮触发）。
+     - 795：drop_caches + 并发 rm/cp 出现 cp EEXIST 与 cmp 数据差异。
+     其中 089/363/451/504/707/795 已登记到 `known-failures.txt`；062 因
+     harness 混因保持红灯，后续把 scratch 改为同挂载点下独立子目录再复测。
+     另修复证据层缺陷：result.json 的 success_rate 是百分数（64.2），
+     cvdeploy `_suite_stats` 对非 flat payload 按 0..1 处理并截断为 1.0，
+     现对 >1 的值按百分数归一，run.json 与 result.json 一致。
    - **待办**：162 条清单重跑全量；062/089/363/451/504/795 作为产品缺陷
      跟踪，修复后自然退出失败集；346 的 holetest 吞吐单独建立可复现的
      性能场景；上游 `curvine-tests` 镜像补齐依赖后删除 overlay。

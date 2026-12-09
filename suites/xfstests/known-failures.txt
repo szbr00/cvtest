@@ -13,3 +13,28 @@
 # when rename(2) overwrites it. Curvine's FUSE getattr reports nlink=1 for
 # directories, so the golden output cannot match.
 generic/035
+
+# generic/089: t_mtab locks a hardlink after unlinking it. Curvine's FUSE
+# rejects fcntl(F_SETLKW) with ENOENT once the path is gone, so the lock
+# dance prints an error where the golden output expects silence.
+generic/089
+
+# generic/363: fsx over mmap/fallocate/write reports READ BAD DATA; a read
+# after the final operations returns stale/zero bytes for written ranges.
+generic/363
+
+# generic/451: buffered reads racing asynchronous O_DIRECT writes return
+# stale page-cache data ("get stale data from buffer read").
+generic/451
+
+# generic/504: flock(2) on a Curvine file leaves no owner record in
+# /proc/locks, so the test cannot find its lock entry.
+generic/504
+
+# generic/707: creating files inside a directory while it is repeatedly
+# renamed makes the shell report ENOENT; the moved dentry is not resolved.
+generic/707
+
+# generic/795: repeated rm+cp under drop_caches surfaces cp EEXIST and
+# cmp data differences for the copied file.
+generic/795

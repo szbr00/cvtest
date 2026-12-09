@@ -155,6 +155,9 @@ def _suite_stats(json_path):
             rate_value = data.get("success_rate")
             if isinstance(rate_value, (int, float)) and not isinstance(rate_value, bool):
                 rate = float(rate_value)
+                # xfstests emits a percentage; nextest a 0..1 fraction.
+                if rate > 1.0:
+                    rate /= 100.0
             else:
                 rate = float(counts["passed"]) / float(counts["total"])
         rate = min(max(rate, 0.0), 1.0)

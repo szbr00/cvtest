@@ -53,9 +53,17 @@ class SuiteStatsTest(unittest.TestCase):
         _, rate = runner._suite_stats(path)
         self.assertAlmostEqual(rate, 0.9)
         path = self._write({"counts": {"total": 2, "passed": 2, "failed": 0, "skipped": 0},
-                            "success_rate": 1.5})
+                            "success_rate": 150.0})
         _, rate = runner._suite_stats(path)
         self.assertEqual(rate, 1.0)
+
+    def test_percentage_rate_is_normalized(self):
+        path = self._write({"counts": {"total": 162, "passed": 104,
+                                       "failed": 8, "skipped": 50},
+                            "success_rate": 64.2})
+        counts, rate = runner._suite_stats(path)
+        self.assertEqual(counts["passed"], 104)
+        self.assertAlmostEqual(rate, 0.642)
 
     def test_cvtest_flat_counts(self):
         path = self._write({
