@@ -42,6 +42,9 @@ class PerfContainerTest(unittest.TestCase):
         # the measurement is in, so a kill mid-measurement stays red.
         self.assertIn("--status aborted", self.text)
 
+    def test_an_empty_fragment_is_not_a_measurement(self):
+        self.assertIn("perf runner produced no measurements", self.text)
+
 
 if __name__ == "__main__":
     unittest.main()

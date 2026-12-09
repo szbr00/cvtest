@@ -377,10 +377,27 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
    - **场景参数（2026-12-09）**：`module.json` 的 `params`
      （`small_file_count`/`threads`）经 plan → executor env
      （`PERF_SMALL_FILE_COUNT`/`PERF_THREADS`）→ 容器脚本转发给
-     `perf_runner.py`；`CVTEST_PERF_*` 仅作本地一次性覆盖。
-   - **待办**：用更小的 `small_file_count` 先做一次短基准测吞吐，再决定
-     metadata 场景参数与 2700 s 预算的取舍；之后跑完整 metadata+FIO
-     校准；再决定是否引入独立 cvbench 场景 manifest。
+     `perf_runner.py`；`CVTEST_PERF_*` 仅作本地一次性覆盖。注意
+     `small_file_count` 是**每线程**种子数（seed = threads × count），
+     200k/16 实际生成 320 万文件，这是首轮 2400 s 未完成的直接原因。
+   - **吞吐探测（2026-12-09 夜）**：`CVTEST_PERF_SMALL_FILE_COUNT=500`
+     （16 线程 → 8000 文件）单跑 perf job，build 缓存命中；metadata 基准
+     约 8 s 完成：Create 2538 op/s、Stat 78115、Open 34186、Rename 3174、
+     Delete 4155，全部 0 错误。但 `curvine-cli` 的 7 行 WARN
+     （master:8995 连接被拒）与 JSON 混在 stdout，perf_runner 直接
+     `json.loads` 失败导致 metadata 记 0 行；现改为从混排输出中提取 JSON。
+     同轮 FIO 12 项完成 11 项：顺序写/读、随机读均 3–4 s，64K 随机写
+     2982 IOPS（0.18 GiB/s）、256K 随机写 323 IOPS（0.08 GiB/s）；16 线程
+     各 1 GB 的 1MB 随机写在 fio-bench 自带 300 s/项上限内超时，fio-bench
+     以 rc=1 退出且不落 JSON。另发现假绿口子：profile.json 存在但
+     metadata/fio 两表皆空时 run.json 仍记 passed；容器脚本现检测零测量
+     并按失败收尾。
+   - **决策（2026-12-09）**：暂不重跑 perf 全量。metadata 路径已证明快且
+     可用，瓶颈在 FIO 1MB 随机写（产品写路径吞吐，与 xfstests 346/795
+     同源），把 metadata 缩到 8000 文件也无法让 FIO 在 300 s/项内完成，
+     全量重跑只会重复同一红灯。待写路径修复，或 fio-bench 支持部分结果/
+     可调上限后，再按 ~1000 文件/秒线性外推选择能放进 2700 s 的 metadata
+     规模跑完整校准。
 3. **chaos（故障注入）**：容器内自建集群，场景声明式（kill master/worker、
    tc 网络分区、磁盘满、时钟偏移），断言恢复与一致性；作为独立模块，默认
    不进 nightly，先手动/周级触发。

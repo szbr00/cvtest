@@ -64,6 +64,20 @@ if [[ ! -f "$perf_dir/profile.json" ]]; then
   exit 1
 fi
 
+# A profile with both tables empty means nothing was measured: the runner
+# still wrote the fragment, so the existence check above cannot catch it.
+if ! python3 - "$perf_dir/profile.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    perf = json.load(handle).get("performance") or {}
+sys.exit(0 if perf.get("metadata") or perf.get("fio") else 1)
+PY
+then
+  python3 /cvtest/lanes/run_json_seed.py --out "$run_dir/run.json" \
+    --status failed --message "perf runner produced no measurements (exit $perf_rc)"
+  exit 1
+fi
+
 if ! python3 /cvtest/lanes/perf_merge.py \
     --profile-json "$perf_dir/profile.json" \
     --run-json "$run_dir/run.json" \

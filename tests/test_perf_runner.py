@@ -62,6 +62,16 @@ class RowShapeTest(unittest.TestCase):
         self.assertEqual(rows[0]["item"], "Sequential write 64KB")
         self.assertEqual(rows[0]["speed_gib_s"], 1.71)
 
+    def test_benchmark_json_survives_leading_log_lines(self):
+        text = (
+            "14:38:01 WARN cluster_connector.rs:594 node localhost:8995 "
+            "is unavailable\n"
+            '{\n  "results": [{"item": "Create file", "value": 2538.5}]\n}\n'
+        )
+        payload = perf._json_payload(text)
+        self.assertEqual(payload["results"][0]["value"], 2538.5)
+        self.assertIsNone(perf._json_payload("no payload here"))
+
 
 class DistBinaryTest(unittest.TestCase):
     """build.sh copies binaries into dist/lib; dist/bin only holds scripts."""

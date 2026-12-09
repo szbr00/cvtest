@@ -94,6 +94,19 @@ def _fio_rows(payload):
     return rows
 
 
+def _json_payload(text):
+    """Parse the benchmark JSON even when log lines share stdout with it."""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if not line.startswith("{"):
+            continue
+        try:
+            return json.loads("\n".join(lines[index:]))
+        except ValueError:
+            continue
+    return None
+
+
 def _run(cmd, log_path):
     with open(log_path, "w", encoding="utf-8") as log:
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -147,12 +160,7 @@ def main(argv=None):
         "--json",
     ]
     meta_rc, meta_out = _run(meta_cmd, out_dir / "perf-metadata.log")
-    meta_payload = None
-    if meta_rc == 0:
-        try:
-            meta_payload = json.loads(meta_out)
-        except ValueError:
-            meta_payload = None
+    meta_payload = _json_payload(meta_out) if meta_rc == 0 else None
     if meta_payload is not None:
         (out_dir / "perf-metadata.json").write_text(json.dumps(meta_payload, indent=2) + "\n")
 
@@ -164,12 +172,7 @@ def main(argv=None):
         "--json",
     ]
     fio_rc, fio_out = _run(fio_cmd, out_dir / "perf-fio.log")
-    fio_payload = None
-    if fio_rc == 0:
-        try:
-            fio_payload = json.loads(fio_out)
-        except ValueError:
-            fio_payload = None
+    fio_payload = _json_payload(fio_out) if fio_rc == 0 else None
     if fio_payload is not None:
         (out_dir / "perf-fio.json").write_text(json.dumps(fio_payload, indent=2) + "\n")
 
