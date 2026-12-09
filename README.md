@@ -2,16 +2,18 @@
 
 Testing flow for Curvine, including CVbench, LTP, Xfstest and other customized cases.
 
-## Status (2026-09-09)
+## Status (2026-12-09)
 
 The LTP fast gate uses a focused POSIX/filesystem-semantics suite instead of
 upstream LTP's generic `smoketest` or the stress-oriented `fs-cv-smoke`.
 Additional CI lanes will be added only after their contents and trigger policy
 have been validated.
-xfstests and CVbench are planned (see "Roadmap").
 
 The container lane (phase 1) is delivered; current state, evidence and open
-items live in [docs/phase1-status.md](docs/phase1-status.md).
+items live in [docs/phase1-status.md](docs/phase1-status.md). The phase 2 plan
+(tool modules, parallel containers, xfstests/CVbench/chaos, agent-led runs)
+lives in [docs/phase2-plan.md](docs/phase2-plan.md); the cloud migration is
+deferred until the other chains work locally.
 
 ## Layout
 
@@ -19,7 +21,7 @@ items live in [docs/phase1-status.md](docs/phase1-status.md).
 cvtest                     # CLI entrypoint (python3, stdlib only)
 cvdeploy/                  # P1 deploy lifecycle (manifest/cluster v1, run.json v3)
 schemas/                   # contract schemas: manifest/cluster v1, run v3
-docs/                      # deploy contract (D1), compatibility (D2), container lane
+docs/                      # contracts, container lane, phase 1 status, phase 2 plan
 manifests/                 # P1 lane manifest (D3) + example deploy manifest
 lanes/main_lane.py         # container lane, host half (checkout, docker, evidence)
 lanes/main_lane_container.sh # container half (build, deploy, nextest, teardown)
@@ -261,9 +263,9 @@ runtime budget, and failure policy are explicit.
 
 ## Roadmap
 
-1. LTP: installer, curated suites, cvtest run entry (done 2026-08-25; obsolete `cv-fs` removed 2026-09-01)
-2. Curvine CI: wire the pull-request build to the validated `ci-fast.txt` manifest
-3. xfstests: pick runnable groups from Curvine's POSIX support matrix, add per-group command files
-4. CVbench / fio performance lane on the same runner contract
-5. kirk migration for LTP >= 20260529 (runltp removed upstream)
-6. Deploy lane: `cvdeploy` lifecycle + `ltp:posix-cv-smoke` with `run.json` v3 (P1, accepted 2026-12-04; v2 added `build` provenance and `build_failed` 2026-12-07; v3 adds `known_failures`, `phase=tests`, `image_kind`, `classification` and `lane`, 2026-12-08)
+Phase 1 (container lane, `cvdeploy`, `run.json` v3) is delivered and phase 2
+is planned in [docs/phase2-plan.md](docs/phase2-plan.md). Remaining standalone
+items:
+
+1. Curvine CI: wire the pull-request build to the validated `ci-fast.txt` manifest
+2. kirk migration for LTP >= 20260529 (runltp removed upstream)

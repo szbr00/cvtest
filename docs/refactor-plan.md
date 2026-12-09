@@ -10,6 +10,9 @@
 > 剩余缺口见 [phase1-status.md](phase1-status.md)。Phase 0 的冻结提交/tag 与
 > Phase 6（托管 runner 连续窗口观察）仍待执行；自动发布开关尚未启用。
 
+> **后续阶段（2026-12-09）**：第二阶段方案（工具模块化、并行容器、迁云、agent
+> 链路）见 [phase2-plan.md](phase2-plan.md)。
+
 ## 1. 交付目标
 
 用一条 GitHub Actions 定时任务替代原来的 M1 / Lane B 多条本地链路：
