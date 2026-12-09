@@ -18,7 +18,9 @@ rm -f "$junit_src"
 
 # cvdeploy writes run.json when it deploys; this module has no cluster, so it
 # seeds the same v3 shape and nextest_merge.py updates status/suites/attribution.
-python3 /cvtest/lanes/run_json_seed.py --out "$run_dir/run.json"
+# Seeded aborted, not passed: a container killed mid-run leaves this file behind
+# and must read as red, not as a clean run.
+python3 /cvtest/lanes/run_json_seed.py --out "$run_dir/run.json" --status aborted
 
 features_args=()
 if [[ -n "${NEXTEST_FEATURES:-}" ]]; then

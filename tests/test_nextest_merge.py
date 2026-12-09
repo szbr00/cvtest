@@ -244,6 +244,17 @@ class ApplyToRunTest(unittest.TestCase):
         self.assertEqual(run["status"], "deploy_failed")
         self.assertEqual(len(run["suites"]), 1)
 
+    def test_the_aborted_seed_is_replaced_by_the_verdict(self):
+        # A container killed before the merge leaves the seeded aborted file;
+        # reaching the merge means the suite verdict is real.
+        run = self._run("aborted")
+        nextest_merge.apply_to_run(
+            run, self._verdict("passed", known=1),
+            "nextest:ci", "r.json", "run.log", 5,
+        )
+        self.assertEqual(run["status"], "known_failures")
+        self.assertIsNone(run["failure_attribution"])
+
     def test_baseline_counts_become_risks(self):
         run = self._run()
         nextest_merge.apply_to_run(

@@ -216,7 +216,10 @@ def apply_to_run(run, verdict, suite_name, result_rel, log_rel, duration_ms):
         entry["counts"]["source_failed"] = verdict["source_failed"]
     run.setdefault("suites", []).append(entry)
     current = run.get("status")
-    if current in (None, "passed"):
+    # `aborted` is the seed status: the container reached the merge, so its
+    # verdict replaces the placeholder. Real failures (deploy_failed, ...)
+    # are preserved.
+    if current in (None, "passed", "aborted"):
         if verdict["status"] == "passed" and verdict["known"] > 0:
             run["status"] = "known_failures"
             run["failure_attribution"] = None
