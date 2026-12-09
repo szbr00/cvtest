@@ -310,6 +310,24 @@ class ExecutorTest(unittest.TestCase):
             self.assertIn("M2", jobs[name]["reason"])
         self.assertEqual(jobs["ltp:fs_perms_simple"]["status"], "completed")
 
+    def test_stale_evidence_is_not_reused_for_a_new_run(self):
+        self.seed_cache()
+        stale = (self.root / "jobs" / "ltp-fs_perms_simple"
+                 / "ltp-fs_perms_simple")
+        stale.mkdir(parents=True)
+        (stale / "run.json").write_text(
+            json.dumps({"status": "passed"}), encoding="utf-8")
+
+        # The container crashes without writing evidence; the old run.json
+        # must not be mistaken for this run's result.
+        backend = FakeBackend({
+            "ltp:fs_perms_simple": lambda spec: JobResult(exit=1)})
+        lane_doc = self.run_plan(make_plan(["ltp:fs_perms_simple"]), backend)
+        self.assertEqual(lane_doc["status"], "failed")
+        jobs = {job["name"]: job for job in lane_doc["jobs"]}
+        self.assertEqual(jobs["ltp:fs_perms_simple"]["status"], "failed")
+        self.assertFalse((stale / "run.json").exists())
+
     def test_job_paths_are_safe_docker_mount_sources(self):
         # docker -v splits on ':', so an s3-style job id must not leak into a
         # host path; a real run died with "invalid mode" when it did.

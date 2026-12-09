@@ -14,6 +14,7 @@ and deploys one suite. The executor only changes how it is driven:
 import json
 import os
 import re
+import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
@@ -195,6 +196,10 @@ class Executor:
         os.makedirs(work, exist_ok=True)
         self._write_manifest(job, os.path.join(work, "manifest.json"))
         safe_id = _safe(job["id"])
+        # A rerun must start from empty evidence: a leftover run.json would
+        # both trip cvdeploy's suite mkdir and stand in for this run's result.
+        shutil.rmtree(os.path.join(job_dir, safe_id), ignore_errors=True)
+        shutil.rmtree(os.path.join(job_dir, "build-failure"), ignore_errors=True)
         budget = int(job["budget"])
         spec = JobSpec(
             image=self._image(job),
