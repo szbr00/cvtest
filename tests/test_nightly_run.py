@@ -135,7 +135,8 @@ class MainTest(unittest.TestCase):
                                              self.runs / "public-report.json")):
             code, _, err = self.call()
         self.assertEqual(code, 0)
-        self.assertIn("jobs=9", err)
+        self.assertIn("jobs=%d" % (len(nightly.nightly_plan.DEFAULT_SUITES) + 1),
+                      err)
         plan = json.loads((self.runs / "plan.json").read_text())
         self.assertEqual(plan["revision"]["commit"], COMMIT)
         summary = json.loads((self.runs / "nightly.json").read_text())

@@ -36,6 +36,7 @@ DEFAULT_SUITES = (
     "ltp:io",
     "ltp:fs-jfs",
     "ltp:syscalls-jfs",
+    "xfstests:generic",
 )
 TOGGLE_MODULES = ("nextest", "perf")
 

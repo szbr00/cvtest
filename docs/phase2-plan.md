@@ -268,15 +268,21 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
   `tools/nightly/install-systemd.sh` 生成用户级 service/timer
   （默认 02:30，`Persistent=true`，经 `sg docker` wrapper
   `tools/nightly/launch.sh` 加载组），scope 放
-  `~/.config/cvtest/nightly.env`，覆盖 8 个 LTP + nextest + perf。
-  安装脚本默认只安装不启用；本机已按该 scope 启用，下次 02:30 触发。
+  `~/.config/cvtest/nightly.env`，默认覆盖 8 个 LTP + xfstests:generic +
+  nextest + perf，共 12 个 job。安装脚本默认只安装不启用；本机已按该
+  scope 启用，下次 02:30 触发。xfstests 依赖 overlay 镜像里的
+  /opt/xfstests，本机 `IMAGE` 因此指向本地 registry 的 overlay digest
+  （内部云阶段改由镜像自身提供该内容）。
   当前限制：夜间不自动 fetch/切换 commit，`REPO_DIR` 的 HEAD 即被测对象，
-  脏工作区会快速失败；专用 nightly clone + 自动 fetch 留作后续。Qoder cron
-  的 agent 规划/报告层留到确定性链路跑绿之后。
-  **xfstests 实测（修正）**：当前 `xfstests:generic` 已是裁剪后的 162 用例
-  集，整 job 43 分钟、套件累计 2236s，10800s 只是预算上限；8 个失败中 7 个
-  在 known-failures 基线，062 已由挂载隔离修复，待完整复跑确认后决定是否
-  进本地 nightly 及是否下调预算。
+  脏工作区会快速失败；专用 nightly clone + 自动 fetch 留作后续。build
+  缓存按 run 目录隔离，跨夜靠宿主机 cargo target 卷命中，冷 commit 仍会
+  完整编译。Qoder cron 的 agent 规划/报告层留到确定性链路跑绿之后。
+  **xfstests 验收（2026-12-10）**：单挂载点隔离后用 overlay 镜像整跑 162
+  例，105 passed / 7 failed / 50 skipped，套件 2712s（job 45.6 分钟），
+  `lane.json` completed、job 判 passed；7 个失败与 `known-failures.txt`
+  逐条一致（known/new/stale 无差异），062 已转 PASSED。因此 062 归因为
+  harness 双挂载别名而非产品缺陷，预算从 10800s 下调到 5400s（约 2× 实测），
+  `xfstests:generic` 进入 nightly 默认 scope。
 
   **资源上限（2026-12-09）**：`cvtest plan --memory 8g --cpus 4` 把
   `resources` 写进 plan，校验期只接受 Docker 语法（`--memory` 如 `512m`/`8g`/
@@ -392,9 +398,10 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      （1/1，951 ms），teardown 无残留进程/挂载，lane 判绿；此前
      `touch $TEST_DIR/syscalltest` 后 utimensat ENOENT 是双挂载别名造成的
      harness 现象，不是产品缺陷。待全量重跑确认其余失败集不受布局影响。
-   - **待办**：162 条清单重跑全量；062/089/363/451/504/795 作为产品缺陷
-     跟踪，修复后自然退出失败集；346 的 holetest 吞吐单独建立可复现的
-     性能场景；上游 `curvine-tests` 镜像补齐依赖后删除 overlay。
+   - **待办**：089/363/451/504/707/795 作为产品缺陷跟踪，修复后自然退出
+     失败集；346 的 holetest 吞吐单独建立可复现的性能场景；上游
+     `curvine-tests` 镜像补齐 xfstests 依赖和 /opt/xfstests 后删除 overlay，
+     nightly 的 `IMAGE` 随之改回公开 digest。
 2. **cvbench**：场景 manifest（curvine-cli bench + fio），替代当前只报数的
    perf profile；`--small-file-count` 等参数进场景定义，解决第一阶段
    perf metadata 超时。

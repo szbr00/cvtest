@@ -9,8 +9,8 @@
     "xfstests:generic"
   ],
   "suite_budgets": {
-    "xfstests:generic": 10800
+    "xfstests:generic": 5400
   },
-  "budget": 10800,
+  "budget": 5400,
   "max_parallel": 1
 }

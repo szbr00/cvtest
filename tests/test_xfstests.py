@@ -52,7 +52,7 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(data["build"], ["core", "fuse"])
         self.assertEqual(data["suites"], ["xfstests:generic"])
         self.assertGreater(data["budget"], 0)
-        self.assertEqual(data["suite_budgets"]["xfstests:generic"], 10800)
+        self.assertEqual(data["suite_budgets"]["xfstests:generic"], 5400)
         self.assertEqual(data["max_parallel"], 1)
 
     def test_cvtest_plan_builds_a_valid_xfstests_plan(self):
