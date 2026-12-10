@@ -28,10 +28,15 @@ install -d "$UNIT_DIR" "$ENV_DIR"
 if [ ! -f "$ENV_FILE" ]; then
     cat > "$ENV_FILE" <<EOF
 # cvtest local nightly. Edit scope here; the installer never overwrites it.
-REPO_DIR=/data/curvine-dev
+# REPO_DIR must be a dedicated clone: FETCH=1 moves it to REMOTE/BRANCH and
+# refuses to run if the clone has local commits or a dirty tree.
+REPO_DIR=/data/curvine-nightly
+FETCH=1
+REMOTE=origin
+BRANCH=main
+# Provide an image carrying /opt/xfstests: the default scope includes
+# xfstests:generic. Empty SUITES keeps the built-in scope.
 IMAGE=curvine/curvine-tests@sha256:7f756193ea488421699421eaaae451210f20cbb06a6ef6f17d6628f241d7a892
-# Empty SUITES means the legacy eight LTP suites. A local overlay image may be
-# used here; xfstests stays out until its curated rerun is accepted.
 SUITES=
 RUN_NEXTEST=1
 RUN_PERF=1

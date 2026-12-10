@@ -273,10 +273,19 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
   scope 启用，下次 02:30 触发。xfstests 依赖 overlay 镜像里的
   /opt/xfstests，本机 `IMAGE` 因此指向本地 registry 的 overlay digest
   （内部云阶段改由镜像自身提供该内容）。
-  当前限制：夜间不自动 fetch/切换 commit，`REPO_DIR` 的 HEAD 即被测对象，
-  脏工作区会快速失败；专用 nightly clone + 自动 fetch 留作后续。build
-  缓存按 run 目录隔离，跨夜靠宿主机 cargo target 卷命中，冷 commit 仍会
-  完整编译。Qoder cron 的 agent 规划/报告层留到确定性链路跑绿之后。
+  **专用 clone + 可选 fetch（2026-12-10）**：nightly 不再读共享检出
+  `/data/curvine-dev` 的 HEAD。`run.py` 新增 `FETCH`/`REMOTE`/`BRANCH`
+  （默认 `0`/`origin`/`main`）：`FETCH=1` 先 `git fetch` 再
+  `checkout -B <branch> <remote>/<branch>`，随后仍要求工作区干净；clone 若
+  有本地提交则拒绝执行而不是 reset 掉，避免静默丢改动；branch/remote 名
+  先做 ref 名校验。本机已用 `gh` 建了专用浅克隆 `/data/curvine-nightly`
+  （单分支 main，git 直连拉不动时改走 gh 成功），用真实 fetch/checkout
+  验证能把 HEAD 移到上游 tip（当前 `594565d`）；并以 `ltp:posix-cv-smoke`
+  小 scope 端到端实跑：lane 2 个 job 全绿（53/53），`nightly.json` 记
+  `fetched=true`/`commit=594565d`，报告 `--validate` 通过。scope 写在
+  `nightly.env`（`FETCH=1 BRANCH=main`）。build 缓存按 run 目录隔离，
+  跨夜靠宿主机 cargo target 卷命中，冷 commit 仍会完整编译。Qoder cron
+  的 agent 规划/报告层留到确定性链路跑绿之后。
   **xfstests 验收（2026-12-10）**：单挂载点隔离后用 overlay 镜像整跑 162
   例，105 passed / 7 failed / 50 skipped，套件 2712s（job 45.6 分钟），
   `lane.json` completed、job 判 passed；7 个失败与 `known-failures.txt`

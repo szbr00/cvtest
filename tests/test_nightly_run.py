@@ -34,7 +34,16 @@ def make_repo(directory, name="head.txt"):
     (repo / name).write_text("one\n")
     subprocess.run(env[:3] + ["add", name], check=True)
     subprocess.run(env + ["commit", "-qm", "init"], check=True)
+    subprocess.run(env[:3] + ["branch", "-M", "main"], check=True)
     return repo
+
+
+def make_commit(repo, name, text="two\n"):
+    env = ["git", "-C", str(repo), "-c", "user.email=t@example.com",
+           "-c", "user.name=t"]
+    (Path(repo) / name).write_text(text)
+    subprocess.run(env[:3] + ["add", name], check=True)
+    subprocess.run(env + ["commit", "-qm", "change " + name], check=True)
 
 
 class RepoStateTest(unittest.TestCase):
@@ -58,6 +67,45 @@ class RepoStateTest(unittest.TestCase):
     def test_missing_repo_is_rejected(self):
         with self.assertRaises(nightly.NightlyError):
             nightly.repo_head(str(Path(self.tmp.name) / "absent"))
+
+
+class PrepareTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.origin = make_repo(self.tmp.name)
+        self.clone = Path(self.tmp.name) / "clone"
+        subprocess.run(["git", "clone", "--quiet", str(self.origin),
+                        str(self.clone)], check=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_fetch_moves_clone_to_remote_tip(self):
+        make_commit(self.origin, "two.txt")
+        tip = nightly.repo_head(str(self.origin))
+        nightly.prepare_repo(str(self.clone), True, "main", "origin")
+        self.assertEqual(nightly.repo_head(str(self.clone)), tip)
+
+    def test_no_fetch_keeps_clone_tip(self):
+        before = nightly.repo_head(str(self.clone))
+        make_commit(self.origin, "two.txt")
+        nightly.prepare_repo(str(self.clone), False, "main", "origin")
+        self.assertEqual(nightly.repo_head(str(self.clone)), before)
+
+    def test_fetch_refuses_local_commits(self):
+        make_commit(self.clone, "local.txt")
+        with self.assertRaises(nightly.NightlyError) as raised:
+            nightly.prepare_repo(str(self.clone), True, "main", "origin")
+        self.assertIn("local commit", str(raised.exception))
+
+    def test_invalid_branch_name_is_rejected(self):
+        with self.assertRaises(nightly.NightlyError) as raised:
+            nightly.prepare_repo(str(self.clone), True, "bad..branch", "origin")
+        self.assertIn("invalid branch", str(raised.exception))
+
+    def test_unknown_remote_branch_is_rejected(self):
+        with self.assertRaises(nightly.NightlyError):
+            nightly.prepare_repo(str(self.clone), True, "missing", "origin")
 
 
 class CommandTest(unittest.TestCase):
@@ -103,6 +151,9 @@ class MainTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = make_repo(self.tmp.name)
+        self.clone = Path(self.tmp.name) / "clone"
+        subprocess.run(["git", "clone", "--quiet", str(self.repo),
+                        str(self.clone)], check=True)
         self.runs = Path(self.tmp.name) / "night"
         self.runs.mkdir()
         (self.runs / "jobs").mkdir()
@@ -164,6 +215,29 @@ class MainTest(unittest.TestCase):
             code, _, err = self.call()
         self.assertEqual(code, 2)
         self.assertIn("bad report", err)
+
+    def test_fetch_updates_the_planned_commit(self):
+        make_commit(self.repo, "two.txt")
+        tip = nightly.repo_head(str(self.repo))
+        lane = SimpleNamespace(returncode=0)
+        real = subprocess.run
+
+        def fake(cmd, **kwargs):
+            if cmd[0] == "git":
+                return real(cmd, **kwargs)
+            return lane
+
+        with mock.patch.object(nightly.subprocess, "run", side_effect=fake), \
+             mock.patch.object(nightly, "run_report",
+                               return_value=(self.runs / "public-report.md",
+                                             self.runs / "public-report.json")):
+            code, _, err = self.call("--repo", str(self.clone), "--fetch")
+        self.assertEqual(code, 0, err)
+        plan = json.loads((self.runs / "plan.json").read_text())
+        self.assertEqual(plan["revision"]["commit"], tip)
+        summary = json.loads((self.runs / "nightly.json").read_text())
+        self.assertTrue(summary["fetched"])
+        self.assertEqual(summary["branch"], "origin/main")
 
     def test_missing_image_is_rejected(self):
         out, err = io.StringIO(), io.StringIO()

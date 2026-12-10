@@ -6,7 +6,11 @@ any scheduler) invokes it; the agent layer stays out of the execution path. It
 never publishes: the report is written next to the evidence for review.
 
 Environment (also accepted as flags):
-    REPO_DIR       curvine checkout to build and test (required, must be clean)
+    REPO_DIR       curvine checkout to build and test (required); use a
+                   dedicated clone so FETCH can move it
+    FETCH          fetch REMOTE/BRANCH and check it out first, default 0
+    BRANCH         branch to fetch and test, default main
+    REMOTE         remote name to fetch from, default origin
     IMAGE          tests image pinned by digest (required)
     SUITES         comma-separated suite ids (empty = the legacy LTP eight)
     RUN_NEXTEST   0/1, default 1
@@ -15,13 +19,14 @@ Environment (also accepted as flags):
     RUNS_ROOT      parent dir for the night, default /data/cvtest-nightly-runs
 
 Usage:
-    REPO_DIR=/data/curvine-dev IMAGE=<digest> \
+    REPO_DIR=/data/curvine-nightly FETCH=1 IMAGE=<digest> \
     python3 tools/nightly/run.py [--runs <night-dir>] [--no-nextest]
 """
 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -62,6 +67,34 @@ def require_clean(repo):
     if dirty:
         raise NightlyError("REPO_DIR has uncommitted changes; the nightly needs "
                            "a clean checkout:\n%s" % dirty)
+
+
+def check_ref_name(kind, value):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", value) \
+            or ".." in value or value.endswith("/"):
+        raise NightlyError("invalid %s: %r" % (kind, value))
+
+
+def prepare_repo(repo, fetch, branch, remote):
+    """Optionally move a dedicated clone to the branch tip, then require clean.
+
+    The checkout only happens when the clone has no local commits of its own;
+    anything else is refused instead of being reset away.
+    """
+    if not os.path.isdir(repo):
+        raise NightlyError("REPO_DIR does not exist: %s" % repo)
+    if fetch:
+        check_ref_name("branch", branch)
+        check_ref_name("remote", remote)
+        tracking = "%s/%s" % (remote, branch)
+        git(repo, "fetch", "--prune", remote,
+            "+refs/heads/%s:refs/remotes/%s" % (branch, tracking))
+        ahead = git(repo, "rev-list", "--count", "%s..HEAD" % tracking)
+        if ahead != "0":
+            raise NightlyError("REPO_DIR has %s local commit(s) not on %s; "
+                               "use a dedicated clean clone" % (ahead, tracking))
+        git(repo, "checkout", "--quiet", "-B", branch, tracking)
+    require_clean(repo)
 
 
 def plan_env(repo, image, suites, nextest, perf, concurrency):
@@ -110,17 +143,25 @@ def main(argv=None):
     parser.add_argument("--runs", default="")
     parser.add_argument("--concurrency",
                         default=os.environ.get("CONCURRENCY", "1"))
+    parser.add_argument("--fetch", action=argparse.BooleanOptionalAction,
+                        default=None)
+    parser.add_argument("--branch", default=os.environ.get("BRANCH", ""))
+    parser.add_argument("--remote", default=os.environ.get("REMOTE", ""))
     parser.add_argument("--no-nextest", action="store_true")
     parser.add_argument("--no-perf", action="store_true")
     args = parser.parse_args(argv)
 
     repo = os.path.abspath(args.repo or ".")
+    fetch = (args.fetch if args.fetch is not None
+             else nightly_plan.enabled(os.environ, "FETCH", False))
+    branch = args.branch or "main"
+    remote = args.remote or "origin"
     try:
         if not args.repo:
             raise NightlyError("REPO_DIR is required")
         if not args.image:
             raise NightlyError("IMAGE is required")
-        require_clean(repo)
+        prepare_repo(repo, fetch, branch, remote)
         env = plan_env(repo, args.image, args.suites,
                        not args.no_nextest and nightly_plan.enabled(os.environ, "RUN_NEXTEST"),
                        not args.no_perf and nightly_plan.enabled(os.environ, "RUN_PERF"),
@@ -146,7 +187,10 @@ def main(argv=None):
     lane = subprocess.run(lane_command(plan_path, root), cwd=str(ROOT),
                           env={**os.environ, "REPO_DIR": repo})
     summary = {"runs": str(root), "commit": data["revision"]["commit"],
-               "plan_digest": digest, "lane_rc": lane.returncode}
+               "fetched": fetch, "plan_digest": digest,
+               "lane_rc": lane.returncode}
+    if fetch:
+        summary["branch"] = "%s/%s" % (remote, branch)
     report_rc = 0
     if (root / "jobs").is_dir():
         try:
