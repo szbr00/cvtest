@@ -15,7 +15,11 @@
     "ltp:fs-jfs",
     "ltp:syscalls-jfs"
   ],
+  "extra_suites": [
+    "ltp:env-probe"
+  ],
   "suite_budgets": {
+    "ltp:env-probe": 600,
     "ltp:posix-cv-smoke": 1800,
     "ltp:fs_perms_simple": 600,
     "ltp:fsx": 900,

@@ -111,6 +111,7 @@ SUITE_TIMEOUTS = {
     "ltp:smoketest": 600,
     "ltp:io": 1500,
     "ltp:fs-jfs": 1500,
+    "ltp:env-probe": 600,
     "ltp:syscalls-jfs": 4200,
 }
 

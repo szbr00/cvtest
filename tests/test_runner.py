@@ -484,6 +484,75 @@ class RunnerFlowTest(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["failure_attribution"]["reason"], "suite_failed")
 
+    def _ltp_payload(self, tags):
+        log = os.path.join(self.tmp, "runltp.log")
+        with open(log, "w", encoding="utf-8") as handle:
+            handle.write("startup='now'\n")
+            for tag in tags:
+                handle.write("tag=%s stat=1 core=no\n" % tag)
+        return {"tool": "ltp", "suite": "ltp:posix-cv-smoke", "return_code": 1,
+                "log_file": log, "passed_count": 0, "failed_count": len(tags),
+                "skipped_count": 0, "total_count": len(tags), "success_rate": 0.0,
+                "test_cases": [{"name": tag, "status": "FAILED"} for tag in tags]}
+
+    def _baseline(self, tags):
+        root = os.path.join(self.tmp, "cvtest-root")
+        known = os.path.join(root, "suites", "ltp", "known-failures")
+        os.makedirs(known, exist_ok=True)
+        os.makedirs(os.path.join(root, "suites", "ltp", "exclusions"),
+                    exist_ok=True)
+        with open(os.path.join(known, "posix-cv-smoke.txt"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("# accepted\n" + "\n".join(tags) + "\n")
+        return mock.patch.object(runner, "CVTEST_ROOT", root)
+
+    def test_known_only_ltp_failures_are_green(self):
+        payload = self._ltp_payload(["chmod01", "open01"])
+        with self._baseline(["chmod01", "open01"]):
+            (code, result, run_dir), _ = self._run(1, result=payload)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "known_failures")
+        self.assertIsNone(result["failure_attribution"])
+        suite = result["suites"][0]
+        self.assertEqual(suite["status"], "passed")
+        self.assertEqual(suite["classification"],
+                         {"known": 2, "new": 0, "stale": 0})
+        self.assertEqual(suite["counts"]["failed"], 2)
+        self.assertEqual(suite["counts"]["real_failed"], 0)
+        self.assertEqual(result["failure_groups"][0]["class"],
+                         "pre_existing_failure")
+        sibling = os.path.join(run_dir, "suites", "ltp_posix-cv-smoke",
+                               "known_failures.json")
+        self.assertTrue(os.path.isfile(sibling))
+        with open(sibling, "r", encoding="utf-8") as handle:
+            written = json.load(handle)
+        self.assertEqual(written["known_cases"], ["chmod01", "open01"])
+        self.assertEqual(written["new_cases"], [])
+        self.assertIn("suites/ltp_posix-cv-smoke/known_failures.json",
+                      result["artifacts"])
+
+    def test_new_ltp_failure_keeps_the_lane_red(self):
+        payload = self._ltp_payload(["chmod01", "open01"])
+        with self._baseline(["chmod01"]):
+            (code, result, _), _ = self._run(1, result=payload)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        suite = result["suites"][0]
+        self.assertEqual(suite["status"], "failed")
+        self.assertEqual(suite["classification"],
+                         {"known": 1, "new": 1, "stale": 0})
+        self.assertEqual(suite["counts"]["real_failed"], 1)
+        self.assertEqual(result["failure_groups"][0]["class"], "unknown_failure")
+
+    def test_timed_out_suite_is_not_downgraded_by_the_baseline(self):
+        payload = self._ltp_payload(["chmod01"])
+        payload["timed_out"] = True
+        with self._baseline(["chmod01"]):
+            (code, result, _), _ = self._run(1, result=payload)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["failure_attribution"]["reason"], "suite_failed")
+
     def _suite_invocation(self):
         with open(self.argv_log, "r", encoding="utf-8") as handle:
             lines = [line for line in handle.read().splitlines()
@@ -604,6 +673,55 @@ class LtpEvidenceTest(unittest.TestCase):
         self.assertEqual(groups[0]["cases"], ["gf20"])
         self.assertEqual(groups[0]["class"], "unknown_failure")
         self.assertLessEqual(len(risks[0]), 160)
+
+
+class LtpBaselineTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = os.path.join(self.tmp, "cvtest")
+        self.known = os.path.join(self.root, "suites", "ltp", "known-failures")
+        os.makedirs(self.known)
+        os.makedirs(os.path.join(self.root, "suites", "ltp", "exclusions"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_missing_baseline_is_none(self):
+        path, tags = runner.ltp_known_failures("ltp:syscalls-jfs", root=self.root)
+        self.assertIsNone(path)
+        self.assertEqual(tags, set())
+
+    def test_reads_tags_and_comments(self):
+        with open(os.path.join(self.known, "syscalls-jfs.txt"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("# environment gap\nfanotify01   # comment\nopen01\n")
+        path, tags = runner.ltp_known_failures("ltp:syscalls-jfs", root=self.root)
+        self.assertTrue(path.endswith("syscalls-jfs.txt"))
+        self.assertEqual(tags, {"fanotify01", "open01"})
+
+    def test_classify_known_new_stale_and_real_failed(self):
+        cases = [{"case": "open01"}, {"case": "mmap01"}, {"case": "gf01"}]
+        verdict = runner._ltp_classify(cases, {"gf01"}, 3,
+                                       {"open01", "stale01"})
+        self.assertEqual(verdict["failed"], 3)
+        self.assertEqual(verdict["known"], 1)
+        self.assertEqual(verdict["new"], 1)
+        self.assertEqual(verdict["stale"], 1)
+        self.assertEqual(verdict["real_failed"], 1)
+        self.assertEqual(verdict["known_cases"], ["open01"])
+        self.assertEqual(verdict["new_cases"], ["mmap01"])
+        self.assertEqual(verdict["stale_entries"], ["stale01"])
+
+    def test_attribution_marks_accepted_failures_pre_existing(self):
+        suites = [{
+            "suite": "ltp:syscalls-jfs",
+            "failed_cases": [{"case": "open01", "group": "g-ltp-syscalls-jfs"}],
+            "classification": {"known": 1, "new": 0, "stale": 0},
+        }]
+        groups, risks = runner._attribution(suites)
+        self.assertEqual(groups[0]["class"], "pre_existing_failure")
+        self.assertEqual(groups[0]["confidence"], "high")
+        self.assertIn("baseline", risks[0])
 
 
 if __name__ == "__main__":

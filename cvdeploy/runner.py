@@ -186,6 +186,54 @@ def _ltp_group_id(suite):
     return ("g-ltp-" + evidence.slug(name))[:62].rstrip("-._")
 
 
+def ltp_known_failures(suite, root=None):
+    """Load the per-suite known-failure baseline; None when there is none.
+
+    The file lists one case tag per line under suites/ltp/known-failures,
+    named after the suite's local half (ltp:syscalls-jfs ->
+    syscalls-jfs.txt). A missing file means no baseline: every failure stays
+    new and keeps the lane red.
+    """
+    name = suite.split(":", 1)[1] if ":" in suite else suite
+    path = os.path.join(root or CVTEST_ROOT, "suites", "ltp",
+                        "known-failures", name + ".txt")
+    if not os.path.isfile(path):
+        return None, set()
+    entries = set()
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    entries.add(line.split()[0])
+    except OSError:
+        return None, set()
+    return path, entries
+
+
+def _ltp_classify(failed_cases, excluded, failed_count, baseline):
+    """Split LTP failures into known/new against the curated baseline.
+
+    real_failed keeps the legacy meaning -- failures neither excluded nor
+    accepted by the baseline -- so the report's LTP table still counts what a
+    release gate should act on.
+    """
+    names = {case["case"] for case in failed_cases}
+    known = names & baseline
+    new = names - excluded - baseline
+    stale = baseline - names
+    return {
+        "failed": len(names),
+        "known": len(known),
+        "new": len(new),
+        "stale": len(stale),
+        "known_cases": sorted(known),
+        "new_cases": sorted(new),
+        "stale_entries": sorted(stale),
+        "real_failed": max(int(failed_count) - len(names & excluded) - len(known), 0),
+    }
+
+
 def _ltp_evidence(json_path, suite, failed_count):
     """Return LTP-only count extras and failed-case records for run.json.
 
@@ -318,6 +366,8 @@ def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=F
 
     stages = {}
     suites = []
+    extra_artifacts = []
+    known_failures_seen = False
     attribution = None
     status = "passed"
     cleanup = _zero_cleanup()
@@ -385,6 +435,37 @@ def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=F
             counts.update(extras)
             if failed_cases:
                 entry["failed_cases"] = failed_cases[:200]
+            baseline_file, baseline = ltp_known_failures(suite)
+            known_only = False
+            if baseline_file:
+                verdict = _ltp_classify(
+                    failed_cases, evidence.ltp_exclusions(CVTEST_ROOT),
+                    counts["failed"], baseline,
+                )
+                counts["real_failed"] = verdict["real_failed"]
+                entry["classification"] = {
+                    "known": verdict["known"],
+                    "new": verdict["new"],
+                    "stale": verdict["stale"],
+                }
+                known_rel = os.path.join(suite_rel_dir, "known_failures.json")
+                atomic_write_json(os.path.join(suite_dir, "known_failures.json"),
+                                  verdict)
+                extra_artifacts.append(known_rel)
+                # Only a suite that finished normally can be green on a
+                # known-only failure set; a timeout is an incomplete run.
+                known_only = (
+                    suite_status == "failed"
+                    and suite_reason and suite_reason[0] == "suite_failed"
+                    and not _suite_timed_out(json_path)
+                    and verdict["new"] == 0
+                    and verdict["known"] > 0
+                )
+            if known_only:
+                suite_status = "passed"
+                suite_reason = None
+                entry["status"] = "passed"
+                known_failures_seen = True
         suites.append(entry)
         if suite_status != "passed":
             status = "aborted" if suite_reason[0] == "suite_aborted" else "failed"
@@ -427,6 +508,10 @@ def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=F
         artifacts.append("cluster.json")
     for entry in suites:
         artifacts += [entry["json_path"], entry["log_path"]]
+    artifacts += extra_artifacts
+
+    if status == "passed" and known_failures_seen:
+        status = "known_failures"
 
     result = {
         "schema_version": RUN_SCHEMA_VERSION,
@@ -465,22 +550,31 @@ def _attribution(suites):
         group_id = failed_cases[0].get("group")
         if not group_id:
             continue
+        classification = entry.get("classification") or {}
+        accepted = (classification.get("known", 0) > 0
+                    and classification.get("new") == 0)
         groups[group_id] = {
             "id": group_id,
-            "class": "unknown_failure",
+            "class": "pre_existing_failure" if accepted else "unknown_failure",
             "layer": "product",
-            "confidence": "low",
+            "confidence": "high" if accepted else "low",
             "hypothesis": evidence.safe_text(
-                "%s reports %d failing cases" % (entry["suite"], len(failed_cases))
+                "%s reports %d failing cases %s"
+                % (entry["suite"], len(failed_cases),
+                   "listed in the known-failure baseline" if accepted
+                   else "outside the known-failure baseline")
             ),
             "recommendation": evidence.safe_text(
-                "rerun the suite and inspect the failing cases in its run log"
+                "keep the baseline entries until the fix lands" if accepted
+                else "rerun the suite and inspect the failing cases in its run log"
             ),
             "cases": [case["case"] for case in failed_cases],
         }
         risk = evidence.safe_text(
-            "%s still has %d failing cases in this environment"
-            % (entry["suite"], len(failed_cases)), 160
+            ("%s has %d accepted baseline failures"
+             % (entry["suite"], len(failed_cases))) if accepted
+            else ("%s still has %d failing cases in this environment"
+                  % (entry["suite"], len(failed_cases))), 160
         )
         if risk:
             risks.append(risk)

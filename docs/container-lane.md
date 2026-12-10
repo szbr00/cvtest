@@ -146,6 +146,12 @@ manual dispatch sets `publish: true`. See
 - Known-failure entries are `package::test_file::test_case` lines; blank lines
   and `#` comments are ignored. A missing baseline file is an empty baseline,
   not an error.
+- LTP suites carry their own baseline at
+  `suites/ltp/known-failures/<suite>.txt` (one runtag per line, `#` comments).
+  `cvdeploy` classifies a suite's failures against it, writes the same
+  `classification`/`known_failures.json` contract beside the suite result, and
+  a known-only suite that finished normally becomes `passed` with the run
+  `known_failures`; a timed-out suite is never downgraded by the baseline.
 
 ## Performance and planned suites
 

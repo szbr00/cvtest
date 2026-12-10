@@ -79,8 +79,18 @@ def load_module(path):
         budgets = data.get("suite_budgets", {})
         _require(isinstance(budgets, dict),
                  "%s: suite_budgets must be an object" % path)
+        extras = data.get("extra_suites", [])
+        _require(isinstance(extras, list),
+                 "%s: extra_suites must be a list" % path)
+        for suite in extras:
+            _require(isinstance(suite, str) and SUITE_RE.match(suite),
+                     "%s: invalid extra suite id %r" % (path, suite))
+            _require(suite.startswith(name + ":"),
+                     "%s: extra suite %r must start with %r" % (path, suite, name + ":"))
+            _require(suite not in suites,
+                     "%s: extra suite %r duplicates the default list" % (path, suite))
         for suite, seconds in budgets.items():
-            _require(suite in suites,
+            _require(suite in suites or suite in extras,
                      "%s: suite_budgets names unknown suite %r" % (path, suite))
             _require(isinstance(seconds, int) and not isinstance(seconds, bool)
                      and seconds > 0,
@@ -116,6 +126,11 @@ def select(registry, names):
     return ordered
 
 
+def declared_suites(module):
+    """Default plus extra suites; extras run only when requested explicitly."""
+    return list(module.get("suites") or []) + list(module.get("extra_suites") or [])
+
+
 def select_suites(registry, names, suites):
     """Per-module suites to plan, rejecting suites outside the module list."""
     requested = list(dict.fromkeys(suites or []))
@@ -124,7 +139,7 @@ def select_suites(registry, names, suites):
         tool = suite.partition(":")[0]
         _require(tool in names,
                  "suite %r needs --module %s" % (suite, tool))
-        _require(suite in registry[tool]["suites"],
+        _require(suite in declared_suites(registry[tool]),
                  "suite %r is not declared by module %r" % (suite, tool))
     chosen = {}
     for name in names:
@@ -132,7 +147,8 @@ def select_suites(registry, names, suites):
         if module["kind"] != "suite":
             continue
         if requested:
-            chosen[name] = [suite for suite in module["suites"] if suite in requested]
+            chosen[name] = [suite for suite in declared_suites(module)
+                            if suite in requested]
         else:
             chosen[name] = list(module["suites"])
         _require(chosen[name], "module %r selected no suites" % name)

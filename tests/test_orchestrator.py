@@ -57,6 +57,13 @@ class RegistryTest(unittest.TestCase):
             "ltp:fs_bind", "ltp:smoketest", "ltp:io", "ltp:fs-jfs",
             "ltp:syscalls-jfs"])
 
+    def test_extra_suites_run_only_when_requested(self):
+        self.assertEqual(REGISTRY["ltp"]["extra_suites"], ["ltp:env-probe"])
+        default = modules.select_suites(REGISTRY, ["ltp"], None)
+        self.assertNotIn("ltp:env-probe", default["ltp"])
+        chosen = modules.select_suites(REGISTRY, ["ltp"], ["ltp:env-probe"])
+        self.assertEqual(chosen["ltp"], ["ltp:env-probe"])
+
     def test_unknown_module_is_rejected(self):
         with self.assertRaises(modules.ContractError):
             modules.select(REGISTRY, ["nope"])
@@ -97,6 +104,13 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(suite["depends_on"], ["build"])
         self.assertEqual(suite["budget"], 1800)
         self.assertTrue(suite["deploy"])
+        self.assertEqual(plan.validate(data, REGISTRY), [])
+
+    def test_an_extra_suite_plans_only_when_requested(self):
+        data = make_plan(suites=["ltp:env-probe"])
+        self.assertEqual([job["id"] for job in data["jobs"]],
+                         ["build", "ltp:env-probe"])
+        self.assertEqual(data["jobs"][1]["budget"], 600)
         self.assertEqual(plan.validate(data, REGISTRY), [])
 
     def test_the_nightly_plan_has_build_plus_ten_jobs(self):

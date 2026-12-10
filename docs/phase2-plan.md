@@ -295,6 +295,27 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
   harness 双挂载别名而非产品缺陷，预算从 10800s 下调到 5400s（约 2× 实测），
   `xfstests:generic` 进入 nightly 默认 scope。
 
+  **LTP known-failure 基线（2026-12-10）**：`syscalls-jfs` 无注入干净重跑
+  （1252 例，1109 passed / 140 skipped / 3 failed，2249s，commit dd6ea10）
+  确认失败集合全部来自环境缺口而非产品：`madvise06`/`mmap22` 是容器
+  cgroup v2 根节点驻留 PID 1，`tst_cgroup` 写 `subtree_control` 得 EBUSY/
+  ENOENT；`sendmsg01` 是镜像缺 ip/ifconfig 且容器内 dnf 装不上 iproute2。
+  lane 容器脚本据此预创建 loop0–255 节点（原先只建 0–7，rehearsal 的 132
+  例 loop TBROK 消失；loop 模块检测因容器无 `/lib/modules` 仍转 TCONF），
+  并在私有 cgroup 命名空间下把 PID 1 迁到 `/sys/fs/cgroup/lane`（用
+  `/proc/self/cgroup` 判定，宿主命名空间不动宿主进程）。为快速迭代新增
+  `ltp:env-probe`（5 个环境敏感 tag，600s 预算），经模块 `extra_suites`
+  注册，只在显式 `SUITES` 时进入计划、不影响 nightly 默认范围；探针验证
+  `madvise06` 转 PASS、`mmap22` 转 TCONF（6.8 内核无 MAP_DROPPABLE）。
+  `sendmsg01` 作为镜像缺口进入 `suites/ltp/known-failures/syscalls-jfs.txt`；
+  cvdeploy 按 suite 读取基线并写 sibling `known_failures.json`
+  （known/new/stale），known-only 且正常跑完的 suite 归一为 passed、run
+  记 `known_failures`（超时不降级），失败用例仍逐条写入 `failed_cases` 与
+  报告。最终全量确认（同环境 + 基线）：1725s，1110 passed / 141 skipped /
+  1 known failed，suite passed、`real_failed=0`、known=1/new=0/stale=0，
+  `lane_rc=0`，公开报告 `--validate` 通过，判定 GO 且 `sendmsg01` 单列
+  可见。baseline 文件缺失即视为空基线（全红），机制不依赖条目存在。
+
   **资源上限（2026-12-09）**：`cvtest plan --memory 8g --cpus 4` 把
   `resources` 写进 plan，校验期只接受 Docker 语法（`--memory` 如 `512m`/`8g`/
   字节数，`--cpus` 正数）；executor 对 build 与全部 suite/test/perf 容器统一

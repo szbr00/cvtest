@@ -233,7 +233,7 @@ def validate(data, registry=None):
                 if not (isinstance(job_id, str) and job_id.startswith(str(module) + ":")):
                     bad("%s: a suite job id must look like 'tool:name'" % label)
                 if registry is not None and isinstance(module, str) and module in registry:
-                    if job_id not in registry[module]["suites"]:
+                    if job_id not in registry_mod.declared_suites(registry[module]):
                         bad("%s is not declared by module %r" % (label, module))
         if not isinstance(job.get("deploy"), bool):
             bad("%s.deploy must be a boolean" % label)

@@ -51,12 +51,15 @@ and rebuild rather than patching the JSON.
 | curvine-ci | test | no | — | 3600 |
 | nextest | test | no | — | 7200 |
 | perf | perf | yes | — | 2700 |
-| ltp | suite | yes | posix-cv-smoke, fs_perms_simple, fsx, fs_bind, smoketest, io, fs-jfs, syscalls-jfs | 600–4200 per suite |
+| ltp | suite | yes | posix-cv-smoke, fs_perms_simple, fsx, fs_bind, smoketest, io, fs-jfs, syscalls-jfs (extra: env-probe) | 600–4200 per suite |
 | xfstests | suite | yes | generic | 5400 |
 
 Registry files live under `modules/<id>/module.json`; edit those and the plan
 builder picks the change up. Extra per-job parameters (`params`) travel with the
-job so the executor never guesses a profile or feature set.
+job so the executor never guesses a profile or feature set. A module's
+`extra_suites` run only when named explicitly in `SUITES`/`--suite`; they never
+join the default scope (for example `ltp:env-probe` checks lane environment
+fixes in minutes instead of a full syscalls rerun).
 
 ## Choosing what to plan
 

@@ -16,10 +16,26 @@ git config --global --add safe.directory /workspace
 if [[ ! -e /proc/config.gz && ! -f "/boot/config-$(uname -r)" ]]; then
   echo "lane: no kernel config visible; tst_kconfig cases will skip" >&2
 fi
+# The container /dev is a tmpfs populated from host nodes at start and has no
+# udev, so a loop node exists only if docker copied it. LTP probes many minors
+# and TBROKs on one that loop-control reports free but /dev lacks, so create
+# the whole range up front.
 [[ -e /dev/loop-control ]] || mknod /dev/loop-control c 10 237 2>/dev/null || true
-for minor in 0 1 2 3 4 5 6 7; do
+for minor in $(seq 0 255); do
   [[ -e "/dev/loop$minor" ]] || mknod "/dev/loop$minor" b 7 "$minor" 2>/dev/null || true
 done
+# LTP's tst_cgroup enables controllers from the cgroup-v2 root, which rejects
+# that while a process (the container's PID 1) sits there. Evacuate PID 1 into
+# a child so the suite can create and manage its own groups. Only touch the
+# root of a private cgroup namespace; under the host namespace PID 1 is not
+# ours to move.
+if [[ -f /sys/fs/cgroup/cgroup.controllers \
+      && "$(cut -d: -f3 /proc/self/cgroup)" == "/" ]]; then
+  mkdir -p /sys/fs/cgroup/lane 2>/dev/null || true
+  if echo 1 > /sys/fs/cgroup/lane/cgroup.procs 2>/dev/null; then
+    echo "lane: moved pid 1 under /sys/fs/cgroup/lane for tst_cgroup" >&2
+  fi
+fi
 if ! command -v ip >/dev/null 2>&1; then
   # A repo that hangs must not eat the suite budget: bound every attempt, and
   # escalate to SIGKILL because dnf/yum can ignore SIGTERM while a repo hangs.
