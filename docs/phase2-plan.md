@@ -502,17 +502,16 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      metadata 规模无关，属产品写路径（同 xfstests 346/795 归因）。
      小规模对比不固化为新模块，保留本次数据。2000 规模下 metadata 早已
      跑通，卡住的是 FIO：1 GB/任务 × 16 线程的 256K 随机写在 300 s/项
-     上限内仍超时，fio-bench 第一次超时即整体退出、0 行落盘。现固化
-     `small_file_count = "2000"`、`fio_file_size = "256M"`（每项 4 GiB，
-     block size/线程/队列深度不变，只收紧每任务字节数），模块预算维持
-     2700 s，`fio_timeout` 仍用产品默认 300（可经 `params.fio_timeout`
-     或 `CVTEST_PERF_FIO_TIMEOUT` 提升）。端到端验证 profile passed：
-     metadata 5 行、FIO 12/12 项、0 错误，总耗时 73 s（256K 随机写
-     0.6 GiB/s/2460 IOPS、1M 0.7 GiB/s/721 IOPS）。同一轮修掉了
-     fio-bench 在 JSON 之后打印清理行导致 `perf_runner` 解析失败、
-     fio 0 行的问题（改为只解第一个 JSON 文档）。注意该规模的随机写
-     吞吐明显高于 1 GiB/任务（约 0.08 → 0.6 GiB/s），FIO 行与旧基线
-     不同口径，引用时需注明规模。
+     上限内仍超时，fio-bench 第一次超时即整体退出、0 行落盘。上述
+     2000/256M 只用于诊断，不保留为默认。按原口径落地后，模块日常参数
+     为 `small_file_count = "200000"`、`threads = "16"`、
+     `fio_timeout = "0"`（关闭产品 300 s/项上限，FIO 恢复 fio-bench
+     默认的 1 GiB/任务缩放），预算 5400 s（perf 超时 5100 s），整晚
+     约 3 小时 25 分。`params.fio_file_size`（如 256M）仍保留为校准
+     能力，端到端验证 profile passed：metadata 5 行、FIO 12/12 项、
+     0 错误，总耗时 73 s（256K 随机写 0.6 GiB/s/2460 IOPS、1M
+     0.7 GiB/s/721 IOPS），但该口径与 1 GiB/任务不可混用，引用时需
+     注明规模。
    - **原口径定量结论（2026-12-10）**：跑完两组原口径诊断（同一容器路径，
      只临时改模块参数，测后回退）。metadata 200k/线程 × 16（每项 320 万
      样本）总 3442 s：Create 1269 s / 2521 ops/s、Stat 51 s / 63189、
@@ -535,8 +534,10 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      CPU 3–4.5%、RSS 1.1–1.8 GiB/31 GiB、NVMe 写 75–185 MiB/s 未饱和、
      无分页；同机 NVMe ext4 用相同 fio 参数对照 1768 IOPS / 0.43 GiB/s，
      约为 curvine 路径的 10 倍。`perf_runner` 现在把 `fio_timeout=0`
-     显式透传为关闭上限（诊断用），日常模块配置仍为 2000/16/256M、
-     预算 2700。
+     显式透传为关闭上限，并改为只解第一个 JSON 文档（fio-bench 在 JSON
+     之后打印清理行，整串解析会得到 0 行）；日常模块配置已按原口径改为
+     200000/16/fio_timeout=0、预算 5400。冻结基线尚未重做，如下文所述
+     现有基线只作参考，不参与门禁。
 3. **chaos（故障注入）**：容器内自建集群，**只提供注入接口，不硬编码场景**；
    agent 观察运行中的集群后自行决定注入时机与类型（kill/pause/resume、
    磁盘填充、端口丢包、时钟偏移），断言恢复与一致性；作为独立模块，默认

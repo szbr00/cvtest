@@ -161,21 +161,23 @@ The performance tables in the historical report came from the
 writes a `performance` fragment into `profile.json`. The container lane now
 runs the same profile after the suites and `lanes/perf_merge.py` copies that
 block into the lane's `run.json` (with evidence paths made relative to the run
-directory). `PERF_TIMEOUT` (2700 s by default) bounds it; `RUN_PERF=0` turns it
-off. The merge never touches `status`, counts, failure groups or the exit code,
-and it forces `gate_mode: report_only`, so a failed or slow benchmark cannot
-turn a green lane red. `KEEP_CLUSTER=1` skips perf because both clusters use the
-same fixed ports.
+directory). `PERF_TIMEOUT` (5100 s with the perf module's 5400 s budget) bounds
+it; `RUN_PERF=0` turns it off. The merge never touches `status`, counts, failure
+groups or the exit code, and it forces `gate_mode: report_only`, so a failed or
+slow benchmark cannot turn a green lane red. `KEEP_CLUSTER=1` skips perf because
+both clusters use the same fixed ports.
 
-FIO work per item is bounded by `params.fio_file_size` (256M per job): its
-default sizing gives every job 1 GiB, and on the current random-write path 16
-jobs at 256K cannot finish inside fio-bench's 300 s per-item cap, which
-discards the whole FIO table on the first timeout. Block size, threads and
-queue depth are unchanged, so the rows stay comparable with the frozen
-baseline. `params.fio_timeout` (or `CVTEST_PERF_FIO_TIMEOUT` for a one-off run)
-raises the per-item cap instead; `0` disables it, which is how the original
-1 GiB-per-job profile was measured without typing the whole table into the
-first timeout.
+The perf module runs the original full-chain caliber: 200000 small files per
+thread at 16 threads (3.2M metadata samples per operation) and fio-bench's
+default 1 GiB per job. `params.fio_timeout` (or `CVTEST_PERF_FIO_TIMEOUT` for a
+one-off run) is set to `0` to disable fio-bench's 300 s per-item cap: on the
+current random-write path the 256K and 1M items need roughly 354 s and 381 s,
+and the bench discards the whole FIO table on its first timeout. The measured
+cost is about 3442 s of metadata plus 1061 s of FIO, so the budget is 5400 s
+(5100 s runner cap) and the night grows by roughly 76 minutes. `params.fio_file_size`
+(e.g. 256M) still exists for calibration runs; those rows share block size,
+threads and queue depth but not the per-job bytes, so they are not comparable
+with the 1 GiB-per-job baseline.
 
 `suites_expected` carries the LTP part of the lane's `SUITES` plan, which is
 what the report's `Suites remaining` line counted in the historical report. It

@@ -333,7 +333,7 @@ class ExecutorTest(unittest.TestCase):
         self.assertTrue(spec.privileged)
         self.assertTrue(spec.fuse)
         self.assertEqual(spec.env["RUN_ID"], "perf")
-        self.assertEqual(spec.env["PERF_TIMEOUT"], "2400")
+        self.assertEqual(spec.env["PERF_TIMEOUT"], "5100")
         self.assertTrue(mount_host(spec, "/workspace/build/dist").is_dir())
         jobs = {job["name"]: job for job in lane_doc["jobs"]}
         self.assertEqual(jobs["perf"]["status"], "completed")
