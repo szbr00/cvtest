@@ -260,7 +260,16 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
   overlay digest，内部云阶段再推内部 registry 并固定 digest（M4 前置）。
   **本机 plan lane 实跑（2026-12-10）**：`ltp:fs_perms_simple` 计划 2 个
   job，build + suite 全绿，18/18，run.json 绑定 commit，`lane.json`
-  completed，aggregate/render 对 `runs/jobs` 布局可用。
+  completed，aggregate/render 对 `runs/jobs` 布局可用，渲染结果
+  `--validate` 通过。
+  **local nightly 入口（2026-12-10）**：`tools/nightly/run.py` 固化
+  plan → lane → aggregate/render/validate 四步，写 `nightly.json`
+  （commit、plan digest、lane/report 退出码），只产草稿不发布；
+  `tools/nightly/install-systemd.sh` 生成用户级 service/timer
+  （默认 02:30，`Persistent=true`，ExecStart 经 `sg docker` 加载组），
+  scope 放 `~/.config/cvtest/nightly.env`，覆盖 8 个 LTP + nextest + perf。
+  安装脚本默认只安装不启用，首次整晚验证通过后再 enable；Qoder cron
+  的 agent 规划/报告层留到确定性链路跑绿之后。
   **xfstests 实测（修正）**：当前 `xfstests:generic` 已是裁剪后的 162 用例
   集，整 job 43 分钟、套件累计 2236s，10800s 只是预算上限；8 个失败中 7 个
   在 known-failures 基线，062 已由挂载隔离修复，待完整复跑确认后决定是否
