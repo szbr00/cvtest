@@ -254,6 +254,11 @@ class ListKindsTest(unittest.TestCase):
             subcommands |= set(action.choices)
         self.assertEqual(kinds, subcommands - {"list-kinds"})
 
+    def test_documented_json_flag_is_accepted(self):
+        code, out, _ = call(["--json", "list-kinds"])
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

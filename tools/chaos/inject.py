@@ -247,6 +247,8 @@ def build_parser():
     parser = argparse.ArgumentParser(
         description="Agent-driven fault injection against a cvdeploy instance.")
     parser.add_argument("--state", help="cluster.json written by cvdeploy")
+    parser.add_argument("--json", action="store_true",
+                        help="accepted for compatibility; output is always JSON")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("list-kinds", help="print the injectable kinds as JSON")
