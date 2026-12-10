@@ -487,7 +487,8 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
   每次调用输出单个 JSON，并把成功/失败追加到同目录
   `chaos-events.jsonl`。安全边界：拒绝 pid 1、只按 cluster.json 记录的
   进程组发信号、fill 限定已存在目录且 ≤64 GiB、drop 只作用于显式端口的
-  出站 TCP、skew 需 CAP_SYS_TIME。单元测试覆盖进程组、文件、iptables 规则
+  出站 TCP、skew 需 CAP_SYS_TIME；`status --mount` 读 mountinfo，
+  daemon 被 pause/挂死时不会阻塞。单元测试覆盖进程组、文件、iptables 规则
   与能力失败路径；场景选择完全留给 agent，工具不内置计时或自动恢复。
 - 链路：public 仓库 + 开放镜像 → plan → 并行容器 → run.json/lane.json →
   known-failure 判定 → 脱敏报告 → 预览/发布。

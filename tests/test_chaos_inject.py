@@ -120,12 +120,20 @@ class ProcessTest(unittest.TestCase):
         dead.wait()
         state = write_state(self.dir, [proc_entry("master", child.pid),
                                        proc_entry("worker", dead.pid)])
-        code, out, _ = call(["--state", state, "status", "--mount", self.dir])
+        code, out, _ = call(["--state", state, "status", "--mount", "/"])
         self.assertEqual(code, 0)
         payload = json.loads(out)
         alive = {p["name"]: p["alive"] for p in payload["processes"]}
         self.assertEqual(alive, {"master": True, "worker": False})
         self.assertTrue(payload["mount_reachable"])
+        self.assertTrue(payload["mount_type"])
+
+    def test_status_reports_unmounted_path(self):
+        state = write_state(self.dir, [proc_entry("master", os.getpid())])
+        missing = os.path.join(self.dir, "absent")
+        code, out, _ = call(["--state", state, "status", "--mount", missing])
+        self.assertEqual(code, 0)
+        self.assertFalse(json.loads(out)["mount_reachable"])
 
 
 class FileTest(unittest.TestCase):

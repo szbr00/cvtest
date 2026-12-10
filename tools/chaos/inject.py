@@ -200,6 +200,23 @@ def skew(offset_seconds):
     return {"offset_seconds": offset_seconds}
 
 
+def mount_type(path):
+    """Read the mount type from mountinfo; never touches the filesystem.
+
+    os.stat() would block forever if the FUSE daemon is paused or wedged,
+    which is exactly when the agent needs a status answer.
+    """
+    try:
+        proc = subprocess.run(["findmnt", "-rn", "-M", path, "-o", "FSTYPE"],
+                              capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise InjectionError("cannot inspect mount %s: %s" % (path, exc))
+    fstype = proc.stdout.strip()
+    if proc.returncode != 0 or not fstype:
+        return None
+    return fstype
+
+
 def status(state, mount):
     result = []
     for proc in state["processes"]:
@@ -214,12 +231,10 @@ def status(state, mount):
         result.append({"name": proc.get("name"), "pid": pid, "alive": alive})
     out = {"processes": result, "state": state.get("state")}
     if mount:
-        try:
-            os.stat(mount)
-            out["mount_reachable"] = True
-        except OSError as exc:
-            out["mount_reachable"] = False
-            out["mount_error"] = str(exc)
+        fstype = mount_type(mount)
+        out["mount_reachable"] = fstype is not None
+        if fstype:
+            out["mount_type"] = fstype
     return out
 
 

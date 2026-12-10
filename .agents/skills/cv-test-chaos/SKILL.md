@@ -35,7 +35,7 @@ appended to `chaos-events.jsonl` next to `cluster.json`.
 | `restore` | `--ports` | delete those drop rules |
 | `skew` | `--offset-seconds` | shift the instance clock (needs CAP_SYS_TIME) |
 | `unskew` | `--offset-seconds` | shift it back by the same offset |
-| `status` | `--mount` | processes, liveness, mount reachability |
+| `status` | `--mount` | processes, liveness, mount reachability (reads mountinfo) |
 
 `list-kinds` is the source of truth for what this build supports. Targets are
 process names from `cluster.json` (`master`, `worker`, the fuse daemon, ...).
@@ -68,6 +68,9 @@ explicit `resume` / `restore` / `unskew` / `clean-fill` call.
    `cluster.json`, and write down: fault, target, time relative to the suite,
    observed symptom, suite status before/after, recovery result. A fault with no
    recorded observation is not evidence.
+
+`status --mount` reads the kernel mount table, not the filesystem, so it still
+answers while the FUSE daemon is paused or wedged.
 
 ## Safety guards
 
