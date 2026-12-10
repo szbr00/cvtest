@@ -119,7 +119,7 @@ def _run(cmd, log_path):
     return proc.returncode, proc.stdout or ""
 
 
-def _fio_command(fio_script, mount, threads, file_size=None, timeout=0):
+def _fio_command(fio_script, mount, threads, file_size=None, timeout=None):
     cmd = [
         sys.executable, str(fio_script),
         "--directory", "%s/fio-bench" % mount,
@@ -129,7 +129,7 @@ def _fio_command(fio_script, mount, threads, file_size=None, timeout=0):
     ]
     if file_size:
         cmd += ["--file-size", file_size]
-    if timeout > 0:
+    if timeout is not None:
         cmd += ["--timeout", str(timeout)]
     return cmd
 
@@ -167,8 +167,8 @@ def main(argv=None):
     # threads and queue depth while bounding the bytes per item.
     parser.add_argument("--fio-file-size", default=None,
                         help="Per-job FIO file size; default lets fio-bench size it")
-    parser.add_argument("--fio-timeout", type=int, default=0,
-                        help="Per-item FIO timeout in seconds; 0 keeps fio-bench's default")
+    parser.add_argument("--fio-timeout", type=int, default=None,
+                        help="Per-item FIO timeout in seconds; 0 disables, unset keeps the default")
     args = parser.parse_args(argv)
 
     started = time.monotonic()

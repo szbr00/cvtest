@@ -88,6 +88,11 @@ class FioCommandTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--file-size") + 1], "256M")
         self.assertEqual(cmd[cmd.index("--timeout") + 1], "600")
 
+    def test_zero_timeout_disables_the_per_item_cap(self):
+        cmd = perf._fio_command("/test/fio-bench.py", "/curvine-fuse", 16,
+                                timeout=0)
+        self.assertEqual(cmd[cmd.index("--timeout") + 1], "0")
+
 
 class DistBinaryTest(unittest.TestCase):
     """build.sh copies binaries into dist/lib; dist/bin only holds scripts."""

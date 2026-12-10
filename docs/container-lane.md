@@ -173,7 +173,9 @@ jobs at 256K cannot finish inside fio-bench's 300 s per-item cap, which
 discards the whole FIO table on the first timeout. Block size, threads and
 queue depth are unchanged, so the rows stay comparable with the frozen
 baseline. `params.fio_timeout` (or `CVTEST_PERF_FIO_TIMEOUT` for a one-off run)
-raises the per-item cap instead.
+raises the per-item cap instead; `0` disables it, which is how the original
+1 GiB-per-job profile was measured without typing the whole table into the
+first timeout.
 
 `suites_expected` carries the LTP part of the lane's `SUITES` plan, which is
 what the report's `Suites remaining` line counted in the historical report. It
