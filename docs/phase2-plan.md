@@ -250,6 +250,22 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
   `lane run` 期间不要编辑宿主机挂载的 `/lane` 脚本（bash 会读到改动后的
   文件，后续可改为按 plan 快照脚本）。
 
+  **本地/内部云调度（2026-12-10）**：第二阶段不接 GHA；第一阶段的
+  `container-nightly.yml` 保持收尾状态不动。`lanes/nightly_plan.py` 只提供
+  调度器无关的输入契约（`COMMIT/IMAGE/SUITES/RUN_NEXTEST/RUN_PERF/
+  CONCURRENCY` → plan），默认覆盖与阶段一等价（8 个 LTP suite + nextest +
+  perf，11 个 job），由本地 systemd timer 或内部云 scheduler 调用
+  `cvtest lane run`；证据落本地 run 根，报告按 `runs/jobs` 聚合。首轮
+  `CONCURRENCY=1` 保持串行。镜像同样不依赖 GHA：本机直接用本地
+  overlay digest，内部云阶段再推内部 registry 并固定 digest（M4 前置）。
+  **本机 plan lane 实跑（2026-12-10）**：`ltp:fs_perms_simple` 计划 2 个
+  job，build + suite 全绿，18/18，run.json 绑定 commit，`lane.json`
+  completed，aggregate/render 对 `runs/jobs` 布局可用。
+  **xfstests 实测（修正）**：当前 `xfstests:generic` 已是裁剪后的 162 用例
+  集，整 job 43 分钟、套件累计 2236s，10800s 只是预算上限；8 个失败中 7 个
+  在 known-failures 基线，062 已由挂载隔离修复，待完整复跑确认后决定是否
+  进本地 nightly 及是否下调预算。
+
   **资源上限（2026-12-09）**：`cvtest plan --memory 8g --cpus 4` 把
   `resources` 写进 plan，校验期只接受 Docker 语法（`--memory` 如 `512m`/`8g`/
   字节数，`--cpus` 正数）；executor 对 build 与全部 suite/test/perf 容器统一
