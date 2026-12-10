@@ -412,6 +412,19 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      全量重跑只会重复同一红灯。待写路径修复，或 fio-bench 支持部分结果/
      可调上限后，再按 ~1000 文件/秒线性外推选择能放进 2700 s 的 metadata
      规模跑完整校准。
+   - **GHA 历史与超时归因（2026-12-10）**：perf 在 GitHub Actions 上只实跑
+     过一次旧形态（run 48041264076，2026-12-08）：profile 在 241 s 后因
+     `/workspace/build/dist/bin/curvine-cli` 不存在失败，产物实际在
+     `dist/lib`，属 harness 路径 bug，已由 `_dist_binary` 同时兼容 lib/bin
+     修复，不是超时也不是产品问题。main 分支的 nightly（48224167841）只跑
+     LTP、run.json 无 performance 块；当前 perf_container/perf_merge 独立
+     job 链路尚未在 GHA 上完整跑过，现有超时证据均来自本机 lane。
+     超时判为产品写路径而非容器配置：metadata 8000 文件 8 s 完成（部署与
+     就绪也正常），FIO 吞吐随块大小/并发恶化（64K 随机写 2982 IOPS、
+     256K 323 IOPS），1MB×16 超过 fio-bench 自带 300 s/项上限，与 xfstests
+     346（147+ 分钟、约 385 写/s）和 795 同源。fio-bench 无部分结果且有
+     300 s 硬上限，使这一项无法完全分离“产品太慢”与“单测预算太小”，
+     需要部分结果或可调上限后再做定量结论。
 3. **chaos（故障注入）**：容器内自建集群，场景声明式（kill master/worker、
    tc 网络分区、磁盘满、时钟偏移），断言恢复与一致性；作为独立模块，默认
    不进 nightly，先手动/周级触发。
