@@ -425,8 +425,9 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      346（147+ 分钟、约 385 写/s）和 795 同源。fio-bench 无部分结果且有
      300 s 硬上限，使这一项无法完全分离“产品太慢”与“单测预算太小”，
      需要部分结果或可调上限后再做定量结论。
-3. **chaos（故障注入）**：容器内自建集群，场景声明式（kill master/worker、
-   tc 网络分区、磁盘满、时钟偏移），断言恢复与一致性；作为独立模块，默认
+3. **chaos（故障注入）**：容器内自建集群，**只提供注入接口，不硬编码场景**；
+   agent 观察运行中的集群后自行决定注入时机与类型（kill/pause/resume、
+   磁盘填充、端口丢包、时钟偏移），断言恢复与一致性；作为独立模块，默认
    不进 nightly，先手动/周级触发。
 4. **Curvine CI**：待确认具体范围（curvine 仓库哪些测试与门禁）。初版倾向
    接入 cargo nextest 全量 + fmt/clippy 门禁，作为 `module: curvine-ci`。
@@ -474,7 +475,20 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
     生成 plan.json（含按变更路径选模块）；
   - `cv-test-run`：调用 `cvtest run --plan`，监控、失败续跑、收集证据；
   - `cv-test-report`：从 curvine 迁入，调用链侧脱敏渲染/发布工具；
-  - 故障注入流程文档化（可并入 `cv-test-run` 或独立 skill）。
+  - `cv-test-chaos`：agent 自主故障注入的决策协议（观察 → 选类型/时机 →
+    注入 → 取证 → 恢复），接口见下。
+- **落地状态（2026-12-10，M3 第一步）**：四个 skill 已写入
+  `.agents/skills/` 并在根 `AGENTS.md` 的 `<skills_system>` 注册，
+  `.cursor/.claude/.github/skills` 指向 canonical 目录。本步只落文本与接口，
+  不做 dry run；nightly 接线完成后再进入链路联调。
+- **chaos 接口（2026-12-10）**：`tools/chaos/inject.py` 以 cvdeploy 的
+  `cluster.json` 为唯一实例描述，暴露 `list-kinds` 与
+  kill/pause/resume/fill/clean-fill/drop/restore/skew/unskew/status；
+  每次调用输出单个 JSON，并把成功/失败追加到同目录
+  `chaos-events.jsonl`。安全边界：拒绝 pid 1、只按 cluster.json 记录的
+  进程组发信号、fill 限定已存在目录且 ≤64 GiB、drop 只作用于显式端口的
+  出站 TCP、skew 需 CAP_SYS_TIME。单元测试覆盖进程组、文件、iptables 规则
+  与能力失败路径；场景选择完全留给 agent，工具不内置计时或自动恢复。
 - 链路：public 仓库 + 开放镜像 → plan → 并行容器 → run.json/lane.json →
   known-failure 判定 → 脱敏报告 → 预览/发布。
 - 边界：凭据手工预置、不进会话；报告仍只经 sanitized dispatch 发布；归因
