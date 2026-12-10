@@ -194,6 +194,35 @@ class MainTest(unittest.TestCase):
         self.assertEqual(summary["lane_rc"], 0)
         self.assertEqual(summary["report_rc"], 0)
 
+    def test_build_cache_is_shared_between_nights(self):
+        lane = SimpleNamespace(returncode=0)
+        with mock.patch.object(nightly.subprocess, "run",
+                               side_effect=self.fake_run(lane)), \
+             mock.patch.object(nightly, "run_report",
+                               return_value=(self.runs / "public-report.md",
+                                             self.runs / "public-report.json")):
+            code, _, _ = self.call()
+        self.assertEqual(code, 0)
+        cache = self.runs / "build-cache"
+        self.assertTrue(cache.is_symlink())
+        self.assertEqual(os.path.realpath(cache),
+                         os.path.realpath(Path(self.tmp.name) / "build-cache"))
+
+    def test_existing_build_cache_is_not_replaced(self):
+        cache = self.runs / "build-cache"
+        cache.mkdir()
+        (cache / "keep").write_text("x\n")
+        lane = SimpleNamespace(returncode=0)
+        with mock.patch.object(nightly.subprocess, "run",
+                               side_effect=self.fake_run(lane)), \
+             mock.patch.object(nightly, "run_report",
+                               return_value=(self.runs / "public-report.md",
+                                             self.runs / "public-report.json")):
+            code, _, _ = self.call()
+        self.assertEqual(code, 0)
+        self.assertFalse(cache.is_symlink())
+        self.assertTrue((cache / "keep").exists())
+
     def test_lane_failure_is_returned_and_report_kept(self):
         lane = SimpleNamespace(returncode=1)
         with mock.patch.object(nightly.subprocess, "run",

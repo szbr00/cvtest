@@ -283,9 +283,11 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
   验证能把 HEAD 移到上游 tip（当前 `594565d`）；并以 `ltp:posix-cv-smoke`
   小 scope 端到端实跑：lane 2 个 job 全绿（53/53），`nightly.json` 记
   `fetched=true`/`commit=594565d`，报告 `--validate` 通过。scope 写在
-  `nightly.env`（`FETCH=1 BRANCH=main`）。build 缓存按 run 目录隔离，
-  跨夜靠宿主机 cargo target 卷命中，冷 commit 仍会完整编译。Qoder cron
-  的 agent 规划/报告层留到确定性链路跑绿之后。
+  `nightly.env`（`FETCH=1 BRANCH=main`）。build 缓存改为跨夜复用：
+  `run.py` 把 `<night>/build-cache` 软链到 `RUNS_ROOT/build-cache`，缓存键
+  仍是 commit+image+targets，同一构建次夜直接命中；冷 commit 仍会完整编译
+  （有 cargo target 卷加速）。已用 `ltp:posix-cv-smoke` 验证软链生效并命中
+  缓存。Qoder cron 的 agent 规划/报告层留到确定性链路跑绿之后。
   **xfstests 验收（2026-12-10）**：单挂载点隔离后用 overlay 镜像整跑 162
   例，105 passed / 7 failed / 50 skipped，套件 2712s（job 45.6 分钟），
   `lane.json` completed、job 判 passed；7 个失败与 `known-failures.txt`

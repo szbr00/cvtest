@@ -108,6 +108,23 @@ def plan_env(repo, image, suites, nextest, perf, concurrency):
     }
 
 
+def link_build_cache(root):
+    """Point this night's artifact cache at a sibling shared one.
+
+    Cache keys already include commit, image and targets, so reusing the
+    directory only lets an unchanged build be hit; a new commit still builds.
+    """
+    target = root / "build-cache"
+    if os.path.lexists(str(target)):
+        return
+    shared = Path(os.path.abspath(str(root.parent))) / "build-cache"
+    try:
+        shared.mkdir(parents=True, exist_ok=True)
+        os.symlink(str(shared), str(target))
+    except OSError as exc:
+        raise NightlyError("cannot link the build cache: %s" % exc)
+
+
 def lane_command(plan_path, runs):
     return [str(ROOT / "cvtest"), "lane", "run",
             "--plan", str(plan_path), "--runs", str(runs)]
@@ -177,6 +194,11 @@ def main(argv=None):
     root = Path(args.runs) if args.runs else Path(
         os.environ.get("RUNS_ROOT", "/data/cvtest-nightly-runs")) / stamp
     root.mkdir(parents=True, exist_ok=True)
+    try:
+        link_build_cache(root)
+    except NightlyError as exc:
+        print("nightly: %s" % exc, file=sys.stderr)
+        return 2
     plan_path = root / "plan.json"
     plan_path.write_text(lane_plan.dumps(data))
     digest = lane_plan.digest(data)
