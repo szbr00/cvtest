@@ -445,6 +445,20 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("export TEST_FS_MOUNT_OPTS=-oallow_other", text)
 
 
+class MountLayoutTest(unittest.TestCase):
+    def test_defaults_are_disjoint_dirs_under_the_one_mount(self):
+        test_dir, scratch = xfstests.mount_layout("/mnt/curvine-main")
+        self.assertEqual(test_dir, Path("/mnt/curvine-main/xfstests/test"))
+        self.assertEqual(scratch, Path("/mnt/curvine-main/xfstests/scratch"))
+        self.assertNotEqual(test_dir, scratch)
+
+    def test_an_explicit_scratch_is_kept(self):
+        test_dir, scratch = xfstests.mount_layout(
+            "/mnt/curvine-main", "/data/scratch")
+        self.assertEqual(test_dir, Path("/mnt/curvine-main/xfstests/test"))
+        self.assertEqual(scratch, Path("/data/scratch"))
+
+
 class InstallWiringTest(unittest.TestCase):
     """The overlay image must ship the fuse patch: without the apply step the
     suite silently aborts at init, so the wiring itself is under test."""

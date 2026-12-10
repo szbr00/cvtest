@@ -88,11 +88,13 @@ def run_xfstests(args):
     runner = REPO_ROOT / "modules" / "xfstests" / "runner.py"
     cmd = [sys.executable, str(runner),
            "--suite", args.suite, "--mount", args.mount,
-           "--xfstests", args.xfstests, "--scratch", args.scratch,
+           "--xfstests", args.xfstests,
            "--fuse-subtype", args.fuse_subtype,
            # The default value starts with '-o', which argparse would read as
            # a flag; the '=' form keeps it attached.
            "--mount-options=%s" % args.mount_options]
+    if args.scratch:
+        cmd += ["--scratch", args.scratch]
     if args.json:
         cmd += ["--json", args.json]
     if args.log:
@@ -358,8 +360,8 @@ def main():
     run.add_argument("--ltp", default="/opt/ltp", help="LTP install prefix (default /opt/ltp)")
     run.add_argument("--xfstests", default="/opt/xfstests",
                      help="xfstests install prefix (default /opt/xfstests)")
-    run.add_argument("--scratch", default="/tmp/xfstests-scratch",
-                     help="scratch mount point xfstests manages (default /tmp/xfstests-scratch)")
+    run.add_argument("--scratch", default=None,
+                     help="explicit scratch directory (default <mount>/xfstests/scratch)")
     run.add_argument("--fuse-subtype", default=".curvine",
                      help="FUSE_SUBTYP, i.e. /sbin/mount.fuse<subtype> (default .curvine)")
     run.add_argument("--mount-options", default="-oallow_other,default_permissions",

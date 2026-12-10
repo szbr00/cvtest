@@ -707,6 +707,11 @@ class ContainerScriptTest(unittest.TestCase):
         self.assertIn('stat "$2"', script)
         self.assertIn('umount -l "$2"', script)
         self.assertIn("attempt", script)
+        # TEST_DIR/SCRATCH_MNT are subdirectories of the deploy mount. xfstests
+        # needs each to be a mount point, but a second daemon there would
+        # re-alias the trees, so the helper binds the directory onto itself.
+        self.assertIn('findmnt -rn -o FSTYPE -T "$2"', script)
+        self.assertIn('mount --bind "$2" "$2"', script)
 
     def test_runs_perf_and_merges_the_fragment(self):
         script = self._script()

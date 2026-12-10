@@ -305,7 +305,8 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      （退出码 0/1），payload 增加 `known_failures`（known/new/stale 三组，
      失败用例在 result.json/run.json 里仍保持 FAILED）。基线文件缺失视为
      无基线、全部算新增；行格式错误按 curation 错误中止。当前仅登记 035
-     （目录 nlink 语义）；062/089 等已确认属产品缺陷，保持红灯不在基线。
+     （目录 nlink 语义）；089 等已确认属产品缺陷，保持红灯不在基线（062
+     的 harness 混因见下方隔离复测）。
    - **本机实跑（2026-12-09，overlay 镜像）**：166 条 generic 全量跑完
      （75.7 分钟，103 passed / 13 failed / 50 skipped）。13 个失败逐个回放：
      干净集群单用例复现后 062（3/3）、089（3/3，另有 t_mtab 锁舞探针 5/5）、
@@ -350,6 +351,19 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      另修复证据层缺陷：result.json 的 success_rate 是百分数（64.2），
      cvdeploy `_suite_stats` 对非 flat payload 按 0..1 处理并截断为 1.0，
      现对 >1 的值按百分数归一，run.json 与 result.json 一致。
+   - **单挂载点隔离（2026-12-10）**：TEST_DIR/SCRATCH_MNT 改为同一 deploy
+     挂载下互不重叠的子目录（`<mount>/xfstests/test` 与
+     `<mount>/xfstests/scratch`），不再用两个 FUSE 挂载暴露同一个 namespace
+     根。xfstests 要求两者都是真实 mountpoint（init_rc 与 _check_mounted_on
+     用 `findmnt -M` 校验），而再起一个 daemon 挂到子目录会把根目录再暴露
+     一次、重新引入别名，因此 mount helper 对已位于 fuse 挂载内的目标执行
+     自绑定（`mount --bind <dir> <dir>`）：同一棵树、fuse 类型不变，但满足
+     mountpoint 语义，umount/mount 循环也能恢复。首轮直接 exit 0 会在
+     init_rc 的挂载点校验处静默退出（check 无任何输出、rc=1），单跑 062
+     复现后改为 bind。复测：build 缓存命中，deploy+readiness 后 062 通过
+     （1/1，951 ms），teardown 无残留进程/挂载，lane 判绿；此前
+     `touch $TEST_DIR/syscalltest` 后 utimensat ENOENT 是双挂载别名造成的
+     harness 现象，不是产品缺陷。待全量重跑确认其余失败集不受布局影响。
    - **待办**：162 条清单重跑全量；062/089/363/451/504/795 作为产品缺陷
      跟踪，修复后自然退出失败集；346 的 holetest 吞吐单独建立可复现的
      性能场景；上游 `curvine-tests` 镜像补齐依赖后删除 overlay。

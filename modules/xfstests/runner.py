@@ -352,6 +352,20 @@ def build_payload(suite, cases, return_code, log_path=None, duration_ms=0,
     return payload
 
 
+def mount_layout(mount, scratch=None):
+    """Disjoint TEST_DIR and SCRATCH_MNT directories on the same FUSE mount.
+
+    Two mounts of the Curvine namespace expose the same tree, so files a test
+    creates under TEST_DIR also show up at SCRATCH_MNT. Keeping both under the
+    single deploy mount makes the trees disjoint while staying on one
+    filesystem.
+    """
+    root = Path(mount)
+    test_dir = root / "xfstests" / "test"
+    scratch_dir = Path(scratch) if scratch else root / "xfstests" / "scratch"
+    return test_dir, scratch_dir
+
+
 def write_local_config(mount, scratch, fuse_subtype, mount_options):
     """Return a local.config xfstests sources through HOST_OPTIONS.
 
@@ -525,11 +539,13 @@ def run_suite(args):
     if not present:
         return failed("curation selected no tests present under %s" % root)
 
-    scratch = Path(args.scratch)
+    scratch = Path(args.scratch) if args.scratch else None
+    test_dir, scratch = mount_layout(mount, scratch)
     try:
-        scratch.mkdir(parents=True, exist_ok=True)
+        for path in (test_dir, scratch):
+            path.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        return failed("cannot create scratch %s: %s" % (scratch, exc))
+        return failed("cannot create %s: %s" % (path, exc))
     if args.json:
         run_dir = Path(args.json).resolve().parent
     else:
@@ -538,7 +554,7 @@ def run_suite(args):
     try:
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(
-            "\n".join(write_local_config(mount, scratch, args.fuse_subtype,
+            "\n".join(write_local_config(test_dir, scratch, args.fuse_subtype,
                                          args.mount_options)) + "\n",
             encoding="utf-8")
     except OSError as exc:
@@ -591,10 +607,11 @@ def main(argv=None):
     parser.add_argument("--xfstests", default=os.environ.get("XFSTESTS", "/opt/xfstests"),
                         help="xfstests install prefix (default /opt/xfstests)")
     parser.add_argument("--mount", default=os.environ.get("XFSTESTS_TEST_DIR"),
-                        help="directory of the mounted Curvine FUSE filesystem")
-    parser.add_argument("--scratch", default=os.environ.get(
-                            "XFSTESTS_SCRATCH_MNT", "/tmp/xfstests-scratch"),
-                        help="scratch mount point xfstests creates")
+                        help="root of the mounted Curvine FUSE filesystem; "
+                             "TEST_DIR defaults to <mount>/xfstests/test")
+    parser.add_argument("--scratch", default=os.environ.get("XFSTESTS_SCRATCH_MNT"),
+                        help="explicit scratch directory (default "
+                             "<mount>/xfstests/scratch)")
     parser.add_argument("--suite", default=DEFAULT_SUITE,
                         help="cvtest suite id (default %s)" % DEFAULT_SUITE)
     parser.add_argument("--config", default=str(CURATION),

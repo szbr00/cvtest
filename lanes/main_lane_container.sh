@@ -63,6 +63,18 @@ if awk -v mnt="$2" '$2 == mnt && $3 ~ /^fuse/ { found = 1 } END { exit !found }'
   stat "$2" >/dev/null 2>&1 && exit 0
   umount -l "$2" 2>/dev/null || true
 fi
+# TEST_DIR/SCRATCH_MNT are directories inside the deploy mount. xfstests
+# treats them as filesystems: init_rc and _check_mounted_on require each to be
+# a mount point, and tests umount/mount them across cycles. A second daemon
+# over a namespace subdirectory would expose the root again and re-alias the
+# two trees, so bind the directory onto itself: same tree, same fuse type, and
+# a real mount point the umount/mount cycles can restore.
+if findmnt -rn -o FSTYPE -T "$2" 2>/dev/null | grep -q '^fuse'; then
+  mount --bind "$2" "$2" >"$log" 2>&1 && exit 0
+  echo "mount.fuse.curvine: cannot bind $2" >&2
+  cat "$log" >&2
+  exit 1
+fi
 # A daemon started seconds after deploy readiness can exit before the master
 # answers its registration; that transient must not abort the whole suite.
 attempt=0
