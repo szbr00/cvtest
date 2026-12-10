@@ -62,15 +62,31 @@ class RowShapeTest(unittest.TestCase):
         self.assertEqual(rows[0]["item"], "Sequential write 64KB")
         self.assertEqual(rows[0]["speed_gib_s"], 1.71)
 
-    def test_benchmark_json_survives_leading_log_lines(self):
+    def test_benchmark_json_survives_surrounding_log_lines(self):
         text = (
             "14:38:01 WARN cluster_connector.rs:594 node localhost:8995 "
             "is unavailable\n"
             '{\n  "results": [{"item": "Create file", "value": 2538.5}]\n}\n'
+            "Removing benchmark directory: /curvine-fuse/fio-bench\n"
+            "Temp path: /curvine-fuse/fio-bench (removed)\n"
         )
         payload = perf._json_payload(text)
         self.assertEqual(payload["results"][0]["value"], 2538.5)
         self.assertIsNone(perf._json_payload("no payload here"))
+
+
+class FioCommandTest(unittest.TestCase):
+    def test_default_command_keeps_fio_bench_sizing(self):
+        cmd = perf._fio_command("/test/fio-bench.py", "/curvine-fuse", 16)
+        self.assertNotIn("--file-size", cmd)
+        self.assertNotIn("--timeout", cmd)
+        self.assertEqual(cmd[cmd.index("--threads") + 1], "16")
+
+    def test_calibration_flags_are_forwarded(self):
+        cmd = perf._fio_command("/test/fio-bench.py", "/curvine-fuse", 16,
+                                file_size="256M", timeout=600)
+        self.assertEqual(cmd[cmd.index("--file-size") + 1], "256M")
+        self.assertEqual(cmd[cmd.index("--timeout") + 1], "600")
 
 
 class DistBinaryTest(unittest.TestCase):

@@ -97,11 +97,15 @@ def _fio_rows(payload):
 def _json_payload(text):
     """Parse the benchmark JSON even when log lines share stdout with it."""
     lines = text.splitlines()
+    decoder = json.JSONDecoder()
     for index, line in enumerate(lines):
         if not line.startswith("{"):
             continue
         try:
-            return json.loads("\n".join(lines[index:]))
+            # Only the first document: fio-bench prints its cleanup lines to
+            # the same stream after the JSON, so trailing text is expected.
+            payload, _ = decoder.raw_decode("\n".join(lines[index:]))
+            return payload
         except ValueError:
             continue
     return None
@@ -113,6 +117,21 @@ def _run(cmd, log_path):
         log.write(proc.stdout or "")
     print("[perf] %s -> rc=%d" % (cmd[0], proc.returncode))
     return proc.returncode, proc.stdout or ""
+
+
+def _fio_command(fio_script, mount, threads, file_size=None, timeout=0):
+    cmd = [
+        sys.executable, str(fio_script),
+        "--directory", "%s/fio-bench" % mount,
+        "--bs-list", "64K,256K,1M",
+        "--threads", str(threads),
+        "--json",
+    ]
+    if file_size:
+        cmd += ["--file-size", file_size]
+    if timeout > 0:
+        cmd += ["--timeout", str(timeout)]
+    return cmd
 
 
 def _dist_binary(repo, name):
@@ -142,6 +161,14 @@ def main(argv=None):
     parser.add_argument("--out", required=True)
     parser.add_argument("--small-file-count", type=int, default=200000)
     parser.add_argument("--threads", type=int, default=16)
+    # fio-bench sizes each job from the block size and caps it at 1G, which on
+    # a slow random-write path exceeds its per-item timeout and discards the
+    # whole FIO table. A smaller per-job size keeps the same block sizes,
+    # threads and queue depth while bounding the bytes per item.
+    parser.add_argument("--fio-file-size", default=None,
+                        help="Per-job FIO file size; default lets fio-bench size it")
+    parser.add_argument("--fio-timeout", type=int, default=0,
+                        help="Per-item FIO timeout in seconds; 0 keeps fio-bench's default")
     args = parser.parse_args(argv)
 
     started = time.monotonic()
@@ -164,13 +191,8 @@ def main(argv=None):
     if meta_payload is not None:
         (out_dir / "perf-metadata.json").write_text(json.dumps(meta_payload, indent=2) + "\n")
 
-    fio_cmd = [
-        sys.executable, str(fio_script),
-        "--directory", "%s/fio-bench" % args.mount,
-        "--bs-list", "64K,256K,1M",
-        "--threads", str(args.threads),
-        "--json",
-    ]
+    fio_cmd = _fio_command(fio_script, args.mount, args.threads,
+                           args.fio_file_size, args.fio_timeout)
     fio_rc, fio_out = _run(fio_cmd, out_dir / "perf-fio.log")
     fio_payload = _json_payload(fio_out) if fio_rc == 0 else None
     if fio_payload is not None:

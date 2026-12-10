@@ -47,7 +47,8 @@ class RegistryTest(unittest.TestCase):
                           "features": "curvine-server/fault-injection"})
         self.assertEqual(by_id["curvine-ci"]["params"], {"jobs": "4"})
         self.assertEqual(by_id["perf"]["params"],
-                         {"small_file_count": "200000", "threads": "16"})
+                         {"small_file_count": "2000", "threads": "16",
+                          "fio_file_size": "256M"})
         self.assertNotIn("params", by_id["build"])
         self.assertEqual(plan.validate(data, REGISTRY), [])
 

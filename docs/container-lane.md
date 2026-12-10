@@ -167,6 +167,14 @@ and it forces `gate_mode: report_only`, so a failed or slow benchmark cannot
 turn a green lane red. `KEEP_CLUSTER=1` skips perf because both clusters use the
 same fixed ports.
 
+FIO work per item is bounded by `params.fio_file_size` (256M per job): its
+default sizing gives every job 1 GiB, and on the current random-write path 16
+jobs at 256K cannot finish inside fio-bench's 300 s per-item cap, which
+discards the whole FIO table on the first timeout. Block size, threads and
+queue depth are unchanged, so the rows stay comparable with the frozen
+baseline. `params.fio_timeout` (or `CVTEST_PERF_FIO_TIMEOUT` for a one-off run)
+raises the per-item cap instead.
+
 `suites_expected` carries the LTP part of the lane's `SUITES` plan, which is
 what the report's `Suites remaining` line counted in the historical report. It
 is written by the host into every run document, so the aggregate still knows

@@ -394,12 +394,15 @@ class ExecutorTest(unittest.TestCase):
         plan_doc = plan.build_plan(
             REGISTRY, ["perf"], [], COMMIT, image=IMAGE, concurrency=2)
         plan_doc["jobs"][1]["params"] = {
-            "small_file_count": "5000", "threads": "4"}
+            "small_file_count": "5000", "threads": "4",
+            "fio_file_size": "128M", "fio_timeout": "600"}
         backend = FakeBackend()
         self.run_plan(plan_doc, backend)
         spec = backend.specs[0]
         self.assertEqual(spec.env["PERF_SMALL_FILE_COUNT"], "5000")
         self.assertEqual(spec.env["PERF_THREADS"], "4")
+        self.assertEqual(spec.env["PERF_FIO_FILE_SIZE"], "128M")
+        self.assertEqual(spec.env["PERF_FIO_TIMEOUT"], "600")
 
     def test_curvine_ci_runs_the_gates_in_its_own_container(self):
         # fmt/clippy gate the checkout; they need neither a cluster nor the

@@ -492,6 +492,27 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      346（147+ 分钟、约 385 写/s）和 795 同源。fio-bench 无部分结果且有
      300 s 硬上限，使这一项无法完全分离“产品太慢”与“单测预算太小”，
      需要部分结果或可调上限后再做定量结论。
+   - **规模对比与预算校准（2026-12-10）**：用同一容器路径跑小规模 perf
+     两点（500、2000 每线程 → 8k/32k 文件，`CVTEST_PERF_SMALL_FILE_COUNT`
+     一次性覆盖，不新增模块）：metadata 8.0 s / 31.4 s 完成，吞吐稳定
+     （Create 2670/2692 ops/s、Stat 100k/76.6k、Delete 4106/4133，0 错误），
+     容器、部署、FUSE 与集群路径不是超时原因；按线性外推 200k/线程
+     （320 万文件）约 52 分钟，超过原 45 分钟容器预算。FIO 两个规模都在
+     `randwrite bs=262144` 触及 fio-bench 300 s/项上限且 0 行落盘，与
+     metadata 规模无关，属产品写路径（同 xfstests 346/795 归因）。
+     小规模对比不固化为新模块，保留本次数据。2000 规模下 metadata 早已
+     跑通，卡住的是 FIO：1 GB/任务 × 16 线程的 256K 随机写在 300 s/项
+     上限内仍超时，fio-bench 第一次超时即整体退出、0 行落盘。现固化
+     `small_file_count = "2000"`、`fio_file_size = "256M"`（每项 4 GiB，
+     block size/线程/队列深度不变，只收紧每任务字节数），模块预算维持
+     2700 s，`fio_timeout` 仍用产品默认 300（可经 `params.fio_timeout`
+     或 `CVTEST_PERF_FIO_TIMEOUT` 提升）。端到端验证 profile passed：
+     metadata 5 行、FIO 12/12 项、0 错误，总耗时 73 s（256K 随机写
+     0.6 GiB/s/2460 IOPS、1M 0.7 GiB/s/721 IOPS）。同一轮修掉了
+     fio-bench 在 JSON 之后打印清理行导致 `perf_runner` 解析失败、
+     fio 0 行的问题（改为只解第一个 JSON 文档）。注意该规模的随机写
+     吞吐明显高于 1 GiB/任务（约 0.08 → 0.6 GiB/s），FIO 行与旧基线
+     不同口径，引用时需注明规模。200k 与预算 5400 的验证暂缓。
 3. **chaos（故障注入）**：容器内自建集群，**只提供注入接口，不硬编码场景**；
    agent 观察运行中的集群后自行决定注入时机与类型（kill/pause/resume、
    磁盘填充、端口丢包、时钟偏移），断言恢复与一致性；作为独立模块，默认

@@ -45,6 +45,9 @@ if ! PYTHONPATH=/cvtest python3 -m cvdeploy up \
 fi
 
 set +e
+fio_args=()
+[[ -n "${PERF_FIO_FILE_SIZE:-}" ]] && fio_args+=(--fio-file-size "$PERF_FIO_FILE_SIZE")
+[[ -n "${PERF_FIO_TIMEOUT:-}" ]] && fio_args+=(--fio-timeout "$PERF_FIO_TIMEOUT")
 timeout --signal=TERM --kill-after=30s "${PERF_TIMEOUT:-2100}" \
   python3 /cvtest/lanes/profiles/perf_runner.py \
     --repo /workspace \
@@ -53,6 +56,7 @@ timeout --signal=TERM --kill-after=30s "${PERF_TIMEOUT:-2100}" \
     --small-file-count "${PERF_SMALL_FILE_COUNT:-200000}" \
     --threads "${PERF_THREADS:-16}" \
     --out "$perf_dir/profile.json" \
+    "${fio_args[@]}" \
   2>&1 | tee "$perf_dir/perf.log"
 perf_rc=${PIPESTATUS[0]}
 set -e
