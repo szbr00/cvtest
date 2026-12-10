@@ -266,9 +266,12 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
   plan → lane → aggregate/render/validate 四步，写 `nightly.json`
   （commit、plan digest、lane/report 退出码），只产草稿不发布；
   `tools/nightly/install-systemd.sh` 生成用户级 service/timer
-  （默认 02:30，`Persistent=true`，ExecStart 经 `sg docker` 加载组），
-  scope 放 `~/.config/cvtest/nightly.env`，覆盖 8 个 LTP + nextest + perf。
-  安装脚本默认只安装不启用，首次整晚验证通过后再 enable；Qoder cron
+  （默认 02:30，`Persistent=true`，经 `sg docker` wrapper
+  `tools/nightly/launch.sh` 加载组），scope 放
+  `~/.config/cvtest/nightly.env`，覆盖 8 个 LTP + nextest + perf。
+  安装脚本默认只安装不启用；本机已按该 scope 启用，下次 02:30 触发。
+  当前限制：夜间不自动 fetch/切换 commit，`REPO_DIR` 的 HEAD 即被测对象，
+  脏工作区会快速失败；专用 nightly clone + 自动 fetch 留作后续。Qoder cron
   的 agent 规划/报告层留到确定性链路跑绿之后。
   **xfstests 实测（修正）**：当前 `xfstests:generic` 已是裁剪后的 162 用例
   集，整 job 43 分钟、套件累计 2236s，10800s 只是预算上限；8 个失败中 7 个

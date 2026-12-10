@@ -52,8 +52,8 @@ Wants=network-online.target
 Type=oneshot
 WorkingDirectory=$REPO
 EnvironmentFile=$ENV_FILE
-# The user manager may predate the docker group; sg applies it to the lane.
-ExecStart=/usr/bin/sg docker -c 'exec /usr/bin/python3 $REPO/tools/nightly/run.py'
+# The user manager may predate the docker group; launch.sh applies it via sg.
+ExecStart=$REPO/tools/nightly/launch.sh
 TimeoutStartSec=8h
 Nice=5
 EOF
