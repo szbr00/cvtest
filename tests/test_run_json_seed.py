@@ -83,11 +83,13 @@ class RunJsonSeedTest(unittest.TestCase):
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
         self.assertTrue(os.access(path, os.X_OK))
-        self.assertIn("/cvtest/lanes/run_json_seed.py", text)
-        self.assertIn("/cvtest/lanes/nextest_merge.py", text)
-        self.assertIn("/cvtest/tools/known_failures.py", text)
+        # CVTEST_DIR defaults to the /cvtest mount and only moves for tests.
+        self.assertIn('cvtest="${CVTEST_DIR:-/cvtest}"', text)
+        self.assertIn('"$cvtest/lanes/run_json_seed.py"', text)
+        self.assertIn('"$cvtest/lanes/nextest_merge.py"', text)
+        self.assertIn('"$cvtest/tools/known_failures.py"', text)
         # The finished_at touch-up imports cvdeploy from the mounted checkout.
-        self.assertIn('sys.path.insert(0, "/cvtest")', text)
+        self.assertIn("sys.path.insert(0, sys.argv[2])", text)
 
 
 if __name__ == "__main__":

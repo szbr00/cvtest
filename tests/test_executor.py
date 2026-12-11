@@ -370,6 +370,7 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(spec.env["NEXTEST_PROFILE"], "ci-no-ufs")
         self.assertEqual(spec.env["NEXTEST_FEATURES"],
                          "curvine-server/fault-injection")
+        self.assertEqual(spec.env["NEXTEST_RETRIES"], "0")
         self.assertEqual(spec.env["KNOWN_FAILURES"],
                          "/cvtest/config/known-failures.txt")
         jobs = {job["name"]: job for job in lane_doc["jobs"]}
@@ -382,12 +383,14 @@ class ExecutorTest(unittest.TestCase):
         plan_doc = plan.build_plan(
             REGISTRY, ["nextest"], [], COMMIT, image=IMAGE, concurrency=2)
         plan_doc["jobs"][1]["params"] = {
-            "profile": "ci-custom", "features": "curvine-server/etcd"}
+            "profile": "ci-custom", "features": "curvine-server/etcd",
+            "retries": "1"}
         backend = FakeBackend()
         self.run_plan(plan_doc, backend)
         spec = backend.specs[0]
         self.assertEqual(spec.env["NEXTEST_PROFILE"], "ci-custom")
         self.assertEqual(spec.env["NEXTEST_FEATURES"], "curvine-server/etcd")
+        self.assertEqual(spec.env["NEXTEST_RETRIES"], "1")
 
     def test_perf_scenario_params_reach_the_container_environment(self):
         self.seed_cache()

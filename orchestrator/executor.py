@@ -295,6 +295,10 @@ class Executor:
         features = (os.environ.get("CVTEST_NEXTEST_FEATURES")
                     or params.get("features")
                     or "curvine-server/fault-injection")
+        # Flaky timing tests are retried instead of being added to the
+        # known-failure baseline; a real regression still fails both attempts.
+        retries = (os.environ.get("CVTEST_NEXTEST_RETRIES")
+                   or params.get("retries") or "0")
         spec = self._spec(
             image=self._image(job),
             command=["bash", "/lane/nextest_container.sh"],
@@ -312,6 +316,7 @@ class Executor:
                 "NEXTEST_CONFIG": "/workspace/curvine-tests/regression/nextest.toml",
                 "NEXTEST_PROFILE": profile,
                 "NEXTEST_FEATURES": features,
+                "NEXTEST_RETRIES": str(retries),
                 # Leave the outer container time to report a timed-out run.
                 "NEXTEST_TIMEOUT": str(max(budget - 120, 60)),
                 "KNOWN_FAILURES": "/cvtest/config/known-failures.txt",
