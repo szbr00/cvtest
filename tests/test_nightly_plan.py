@@ -14,6 +14,7 @@ BASE = {
     "SUITES": "",
     "RUN_NEXTEST": "1",
     "RUN_PERF": "1",
+    "RUN_CURVINE_CI": "1",
     "CONCURRENCY": "2",
 }
 
@@ -35,9 +36,10 @@ class DefaultTest(unittest.TestCase):
         self.assertIn("build", ids)
         self.assertIn("nextest", ids)
         self.assertIn("perf", ids)
+        self.assertIn("curvine-ci", ids)
         for suite in nightly_plan.DEFAULT_SUITES:
             self.assertIn(suite, ids)
-        self.assertEqual(len(ids), len(nightly_plan.DEFAULT_SUITES) + 3)
+        self.assertEqual(len(ids), len(nightly_plan.DEFAULT_SUITES) + 4)
         self.assertEqual(data["revision"], {"commit": COMMIT,
                                             "repo": "CurvineIO/curvine"})
         self.assertEqual(data["image"], IMAGE)
@@ -54,15 +56,16 @@ class DefaultTest(unittest.TestCase):
 
 class ToggleTest(unittest.TestCase):
     def test_toggles_remove_modules(self):
-        data = build(RUN_NEXTEST="0", RUN_PERF="false")
+        data = build(RUN_NEXTEST="0", RUN_PERF="false", RUN_CURVINE_CI="0")
         ids = job_ids(data)
         self.assertNotIn("nextest", ids)
         self.assertNotIn("perf", ids)
+        self.assertNotIn("curvine-ci", ids)
         self.assertEqual(len(ids), len(nightly_plan.DEFAULT_SUITES) + 1)
 
     def test_suite_override_defines_modules(self):
         data = build(SUITES="xfstests:generic,ltp:fs_perms_simple",
-                     RUN_NEXTEST="0", RUN_PERF="0")
+                     RUN_NEXTEST="0", RUN_PERF="0", RUN_CURVINE_CI="0")
         self.assertEqual(job_ids(data), [
             "build", "ltp:fs_perms_simple", "xfstests:generic"])
         self.assertEqual(data["modules"], ["ltp", "xfstests"])

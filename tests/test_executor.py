@@ -333,7 +333,7 @@ class ExecutorTest(unittest.TestCase):
         self.assertTrue(spec.privileged)
         self.assertTrue(spec.fuse)
         self.assertEqual(spec.env["RUN_ID"], "perf")
-        self.assertEqual(spec.env["PERF_TIMEOUT"], "5100")
+        self.assertEqual(spec.env["PERF_TIMEOUT"], "8700")
         self.assertTrue(mount_host(spec, "/workspace/build/dist").is_dir())
         jobs = {job["name"]: job for job in lane_doc["jobs"]}
         self.assertEqual(jobs["perf"]["status"], "completed")
@@ -373,6 +373,8 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(spec.env["NEXTEST_RETRIES"], "0")
         self.assertEqual(spec.env["KNOWN_FAILURES"],
                          "/cvtest/config/known-failures.txt")
+        self.assertEqual(spec.env["NEXTEST_SKIPS"],
+                         "/cvtest/config/nextest-skips.txt")
         jobs = {job["name"]: job for job in lane_doc["jobs"]}
         self.assertEqual(jobs["nextest"]["status"], "completed")
 
@@ -397,13 +399,14 @@ class ExecutorTest(unittest.TestCase):
         plan_doc = plan.build_plan(
             REGISTRY, ["perf"], [], COMMIT, image=IMAGE, concurrency=2)
         plan_doc["jobs"][1]["params"] = {
-            "small_file_count": "5000", "threads": "4",
+            "small_file_count": "5000", "threads": "4", "fio_threads": "16",
             "fio_file_size": "128M", "fio_timeout": "600"}
         backend = FakeBackend()
         self.run_plan(plan_doc, backend)
         spec = backend.specs[0]
         self.assertEqual(spec.env["PERF_SMALL_FILE_COUNT"], "5000")
         self.assertEqual(spec.env["PERF_THREADS"], "4")
+        self.assertEqual(spec.env["PERF_FIO_THREADS"], "16")
         self.assertEqual(spec.env["PERF_FIO_FILE_SIZE"], "128M")
         self.assertEqual(spec.env["PERF_FIO_TIMEOUT"], "600")
 

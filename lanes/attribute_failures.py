@@ -47,7 +47,9 @@ MAX_GROUP_CASES = 200
 MAX_GROUPS = 40
 MAX_TEXT = 80
 MAX_LOG_BYTES = 8192
-CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
+# xfstests names cases "<group>/<number>"; the leading alphanumeric keeps the
+# value relative, and the renderer's whitelist already accepts the slash.
+CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$")
 GROUP_ID_RE = re.compile(r"^g-[a-z0-9][a-z0-9._-]{0,60}$")
 ISSUE_NUMBER_RE = re.compile(r"#(\d{2,})")
 CLASSES = (

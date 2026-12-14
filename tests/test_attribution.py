@@ -155,6 +155,46 @@ class AttributionTest(unittest.TestCase):
         self.assertEqual(group["confidence"], "high")
         self.assertLessEqual(len(group["hypothesis"]), 80)
 
+    def test_xfstests_group_prefixed_case_is_attributed(self):
+        run_dir = os.path.join(self.tmp, "xfstests")
+        write_json(os.path.join(run_dir, "suites", "xfstests_generic", "result.json"), {
+            "test_cases": [
+                {"name": "generic/001", "status": "PASSED"},
+                {"name": "generic/035", "status": "FAILED"},
+            ],
+        })
+        run = {
+            "schema_version": 3, "run_id": "20261213_183326-container",
+            "status": "known_failures", "failure_attribution": None,
+            "failure_groups": [],
+            "suites": [{
+                "tool": "xfstests", "suite": "xfstests:generic",
+                "status": "passed",
+                "json_path": "suites/xfstests_generic/result.json",
+                "counts": {"total": 2, "passed": 1, "failed": 1, "skipped": 0},
+            }],
+        }
+        path = os.path.join(run_dir, "run.json")
+        write_json(path, run)
+        text = reply([{
+            "id": "g-xfstests-known",
+            "class": "pre_existing_failure",
+            "layer": "environment",
+            "confidence": "low",
+            "hypothesis": "known FUSE mount limits on generic cases",
+            "recommendation": "keep the baseline entries and recheck",
+            "issue": "needs_human",
+            "cases": ["generic/035"],
+        }])
+        with mock.patch.object(attribution, "_allowed_issues", return_value=set()):
+            stats = attribution.attribute_run(
+                path, env={}, caller=lambda prompt, env: text)
+        updated = self._read(path)
+        self.assertEqual(stats["records"], 1)
+        group = next(item for item in updated["failure_groups"]
+                     if item["id"] == "g-xfstests-known")
+        self.assertEqual(group["cases"], ["generic/035"])
+
     def test_invented_case_and_issue_are_dropped(self):
         run_json, _, _ = make_run(self.tmp)
         text = reply([{

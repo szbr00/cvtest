@@ -113,12 +113,14 @@ class CommandTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = make_repo(tmp)
             head = nightly.repo_head(str(repo))
-            env = nightly.plan_env(str(repo), IMAGE, "ltp:fsx", False, True, 2)
+            env = nightly.plan_env(str(repo), IMAGE, "ltp:fsx", False, True,
+                                   True, 2)
         self.assertEqual(env["COMMIT"], head)
         self.assertEqual(env["IMAGE"], IMAGE)
         self.assertEqual(env["SUITES"], "ltp:fsx")
         self.assertEqual(env["RUN_NEXTEST"], "0")
         self.assertEqual(env["RUN_PERF"], "1")
+        self.assertEqual(env["RUN_CURVINE_CI"], "1")
         self.assertEqual(env["CONCURRENCY"], "2")
 
     def test_lane_command_shape(self):
@@ -180,7 +182,8 @@ class MainTest(unittest.TestCase):
 
     def call(self, *extra):
         argv = ["--repo", str(self.repo), "--image", IMAGE,
-                "--runs", str(self.runs), "--no-nextest", "--no-perf"] + list(extra)
+                "--runs", str(self.runs), "--no-nextest", "--no-perf",
+                "--no-curvine-ci"] + list(extra)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = nightly.main(argv)
@@ -246,7 +249,7 @@ class MainTest(unittest.TestCase):
             (self.runs / stamp).mkdir()
         lane = SimpleNamespace(returncode=0)
         argv = ["--repo", str(self.repo), "--image", IMAGE,
-                "--no-nextest", "--no-perf"]
+                "--no-nextest", "--no-perf", "--no-curvine-ci"]
         with mock.patch.dict(os.environ, {"RUNS_ROOT": str(self.runs)}), \
              mock.patch.object(nightly.subprocess, "run",
                                side_effect=self.fake_run(lane)), \

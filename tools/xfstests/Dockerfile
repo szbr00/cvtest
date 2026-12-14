@@ -2,7 +2,10 @@
 # libacl-devel and xfsprogs, so tools/xfstests/install-xfstests.sh aborts.
 # The base digest is the one M1/M2 lanes pin, and the extra RPMs are fetched
 # with checksums because the image's own dnf repos hang behind the gateway.
-FROM curvine/curvine-tests@sha256:7f756193ea488421699421eaaae451210f20cbb06a6ef6f17d6628f241d7a892
+# Internal hosts cannot resolve the Docker Hub digest; override BASE with the
+# locally loaded image's tag (--build-arg BASE=curvine/curvine-tests:cloud).
+ARG BASE=curvine/curvine-tests@sha256:7f756193ea488421699421eaaae451210f20cbb06a6ef6f17d6628f241d7a892
+FROM ${BASE}
 
 COPY tools/xfstests/fetch-xfstests-rpms.sh /tmp/fetch-xfstests-rpms.sh
 RUN bash /tmp/fetch-xfstests-rpms.sh /tmp/rpms \

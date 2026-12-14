@@ -12,10 +12,12 @@ cd /workspace
 git config --global --add safe.directory /workspace
 
 run_dir="$RUNS_DIR/$RUN_ID"
+# A rerun must not inherit a previous measurement. The executor cannot clear
+# this directory itself: the container runs as root, so the files it left are
+# not removable from the user-owned job directory.
+rm -rf "$run_dir"
 perf_dir="$run_dir/perf"
 mkdir -p "$perf_dir"
-# A rerun must not inherit a previous measurement.
-rm -f "$perf_dir/profile.json" "$perf_dir/manifest.json"
 
 # Seeded aborted, not passed: a container killed during deploy or measurement
 # leaves this file behind and must read as red. perf_merge.py replaces it with
@@ -47,6 +49,7 @@ fi
 set +e
 fio_args=()
 [[ -n "${PERF_FIO_FILE_SIZE:-}" ]] && fio_args+=(--fio-file-size "$PERF_FIO_FILE_SIZE")
+[[ -n "${PERF_FIO_THREADS:-}" ]] && fio_args+=(--fio-threads "$PERF_FIO_THREADS")
 [[ -n "${PERF_FIO_TIMEOUT:-}" ]] && fio_args+=(--fio-timeout "$PERF_FIO_TIMEOUT")
 timeout --signal=TERM --kill-after=30s "${PERF_TIMEOUT:-2100}" \
   python3 /cvtest/lanes/profiles/perf_runner.py \

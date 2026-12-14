@@ -21,7 +21,7 @@ STARTED = "2026-12-08T01:20:57Z"
 
 
 def run_doc(status="passed", suite="ltp:posix-cv-smoke", started=STARTED,
-            preflight="passed", leftovers=(0, 0)):
+            preflight="passed", leftovers=(0, 0), failed=0):
     return {
         "schema_version": 3,
         "status": status,
@@ -31,9 +31,10 @@ def run_doc(status="passed", suite="ltp:posix-cv-smoke", started=STARTED,
         "suites": [{
             "tool": suite.split(":", 1)[0],
             "suite": suite,
-            "status": "failed" if status == "failed" else "passed",
+            "status": "failed" if failed or status == "failed" else "passed",
             "json_path": "suites/%s/result.json" % suite.replace(":", "_"),
-            "counts": {"total": 10, "passed": 9, "failed": 1, "skipped": 0},
+            "counts": {"total": 10, "passed": 10 - failed, "failed": failed,
+                       "skipped": 0},
             "duration_ms": 5000,
         }],
         "cleanup": {"processes_left": leftovers[0], "mounts_left": leftovers[1]},
@@ -50,9 +51,15 @@ class ProfileRowTest(unittest.TestCase):
         self.assertEqual(row["cleanup"], "PASSED")
         self.assertEqual(row["duration_ms"], 5002)
 
-    def test_known_failures_still_pass_the_gate(self):
+    def test_known_failures_still_fail_the_gate(self):
         row = agg.profile_row(run_doc(status="known_failures"), "/runs/x")
-        self.assertEqual(row["result"], "PASS")
+        self.assertEqual(row["result"], "FAIL")
+        self.assertEqual(row["class"], "known_failures")
+
+    def test_passed_run_with_a_failed_suite_fails_the_gate(self):
+        # xfstests keeps the run status passed when every failure is known.
+        row = agg.profile_row(run_doc(failed=5), "/runs/x")
+        self.assertEqual(row["result"], "FAIL")
         self.assertEqual(row["class"], "known_failures")
 
     def test_deploy_failure_is_reported_as_a_failed_row(self):
@@ -267,4 +274,4 @@ class ReportContractTest(unittest.TestCase):
         merged = agg.merge(runs)
         text, meta = agg.report.render(merged, "/runs", merged["profiles"])
         self.assertEqual([], agg.report.validate_document(text, meta["date"]))
-        self.assertIn("### Profile summary", text)
+        self.assertIn("### Module summary", text)

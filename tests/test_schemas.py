@@ -58,6 +58,12 @@ class RunSchemaTest(unittest.TestCase):
             self.assertIn(reason, reasons)
         self.assertIn("lane", props)
 
+    def test_case_names_allow_a_relative_group_prefix(self):
+        import re as _re
+        pattern = self.schema["$defs"]["caseName"]["pattern"]
+        self.assertIsNotNone(_re.match(pattern, "generic/035"))
+        self.assertIsNone(_re.match(pattern, "/abs/generic/035"))
+
     def test_local_image_id_is_allowed(self):
         image = self.schema["properties"]["build"]["properties"]["image"]
         self.assertIn("sha256:[0-9a-f]{64}", image["pattern"])

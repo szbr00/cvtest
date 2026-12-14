@@ -18,6 +18,9 @@ RUN_SCHEMA_VERSION = 3
 BUILD_FAILURE_REASONS = ("build_failed", "build_dir_missing", "build_version_unreadable")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 CASE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
+# xfstests names tests as "<group>/<number>"; the leading alphanumeric keeps
+# the value relative so it can never read as an absolute path.
+CASE_NAME_WITH_GROUP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$")
 CVTEST_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -291,6 +294,50 @@ def _ltp_evidence(json_path, suite, failed_count):
     return counts, failed_cases
 
 
+def _xfstests_evidence(json_path, suite):
+    """Return failed-case records and in-result classification for xfstests.
+
+    xfstests writes every case status into result.json and keeps the
+    known/new split inside the same file instead of a sibling baseline file.
+    Without these records the public report can only count the failures.
+    """
+    try:
+        with open(json_path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return [], None
+    if not isinstance(payload, dict):
+        return [], None
+
+    group = "g-" + suite.replace(":", "-")
+    failed_cases = []
+    for case in payload.get("test_cases") or []:
+        if not isinstance(case, dict):
+            continue
+        name = str(case.get("name") or "")
+        if str(case.get("status") or "").upper() != "FAILED":
+            continue
+        if not CASE_NAME_WITH_GROUP_RE.match(name):
+            continue
+        failed_cases.append({
+            "case": name,
+            "suite": suite,
+            "status": "FAIL",
+            "group": group,
+        })
+
+    classified = payload.get("known_failures")
+    classification = None
+    if isinstance(classified, dict):
+        classification = {
+            key: len([name for name in classified.get(field) or []
+                      if isinstance(name, str)])
+            for key, field in (("known", "known_cases"), ("new", "new_cases"),
+                               ("stale", "stale_entries"))
+        }
+    return failed_cases, classification
+
+
 def _run_dir(runs_dir, instance_id, run_id=None):
     if run_id is not None:
         if not RUN_ID_RE.match(run_id):
@@ -466,6 +513,12 @@ def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=F
                 suite_reason = None
                 entry["status"] = "passed"
                 known_failures_seen = True
+        elif entry["tool"] == "xfstests":
+            failed_cases, classification = _xfstests_evidence(json_path, suite)
+            if failed_cases:
+                entry["failed_cases"] = failed_cases[:200]
+            if classification is not None:
+                entry["classification"] = classification
         suites.append(entry)
         if suite_status != "passed":
             status = "aborted" if suite_reason[0] == "suite_aborted" else "failed"

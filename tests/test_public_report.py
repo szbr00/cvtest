@@ -222,21 +222,24 @@ class RenderTest(unittest.TestCase):
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 
-    def test_known_failures_only_is_go(self):
+    def test_known_failures_only_is_no_go(self):
         run_dir, run = make_run(self.tmp, status="failed", suites=[
             suite("nextest", "ci-no-ufs", "failed",
                   {"total": 4020, "passed": 4008, "failed": 12, "skipped": 0},
                   result=NEXTEST_KNOWN_ONLY, classified=classified(12, 0)),
         ])
         text, meta = self.render(run_dir, run)
-        self.assertEqual("GO", meta["verdict"])
+        self.assertEqual("NO-GO", meta["verdict"])
+        self.assertIn("> [!CAUTION]", text)
+        self.assertIn("tags: [container-lane, daily, no-go]", text)
         self.assertIn("12** known failures", text)
+        self.assertIn("pre-existing", text)
         self.assertIn("## Failures and attribution", text)
         self.assertIn("Known failures", text)
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 
-    def test_known_only_nextest_with_passing_ltp_is_go(self):
+    def test_known_only_nextest_with_passing_ltp_is_no_go(self):
         run_dir, run = make_run(self.tmp, status="failed", suites=[
             suite("ltp", "posix-cv-smoke", "passed",
                   {"total": 53, "passed": 53, "failed": 0, "skipped": 0}, result=LTP_OK),
@@ -246,9 +249,28 @@ class RenderTest(unittest.TestCase):
                   duration_ms=1922830),
         ])
         text, meta = self.render(run_dir, run)
-        self.assertEqual("GO", meta["verdict"])
-        self.assertIn("| New regressions | No failures outside the known baseline | 0 new failures | PASS |",
-                      text)
+        self.assertEqual("NO-GO", meta["verdict"])
+        self.assertIn("| Container lane | Deploy completed and every suite passed | "
+                      "1/2 suites passed, 0 skipped | FAIL |", text)
+        self.assertIn("| Failures | No failed cases, known or new | "
+                      "12 failed: 0 new, 12 known | FAIL |", text)
+        self.assertIn("pre-existing", text)
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+        self.assert_public(text)
+
+    def test_inline_known_classification_still_blocks_go(self):
+        inline = {"known_cases": ["generic/035", "generic/089"],
+                  "new_cases": [], "stale_entries": ["generic/707"]}
+        run_dir, run = make_run(self.tmp, status="known_failures", suites=[
+            suite("xfstests", "generic", "passed",
+                  {"total": 162, "passed": 107, "failed": 2, "skipped": 53},
+                  result={"known_failures": inline}),
+        ])
+        text, meta = self.render(run_dir, run)
+        self.assertEqual("NO-GO", meta["verdict"])
+        self.assertIn("| xfstests:generic | FAIL | 162 | 107 | 2 | 53 | 2 | 0 |", text)
+        self.assertIn("- generic/035", text)
+        self.assertIn("pre-existing", text)
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 
@@ -264,8 +286,8 @@ class RenderTest(unittest.TestCase):
         ])
         text, meta = self.render(run_dir, run)
         self.assertEqual("NO-GO", meta["verdict"])
-        self.assertIn("| New regressions | No failures outside the known baseline | 0 new failures | FAIL |",
-                      text)
+        self.assertIn("| Failures | No failed cases, known or new | "
+                      "13 failed: 0 new, 12 known, 1 unclassified | FAIL |", text)
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 
@@ -281,12 +303,12 @@ class RenderTest(unittest.TestCase):
         ])
         text, meta = self.render(run_dir, run)
         self.assertEqual("NO-GO", meta["verdict"])
-        self.assertIn("| New regressions | No failures outside the known baseline | 0 new failures | FAIL |",
-                      text)
+        self.assertIn("| Failures | No failed cases, known or new | "
+                      "13 failed: 0 new, 12 known, 1 unclassified | FAIL |", text)
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 
-    def test_real_v3_fixture_renders_go(self):
+    def test_real_v3_fixture_renders_no_go_for_known_only(self):
         run_dir = os.path.join(self.tmp, "20261208_095727-p1-main")
         suite_dir = os.path.join(run_dir, "suites", "nextest_ci-no-ufs")
         os.makedirs(suite_dir)
@@ -299,9 +321,11 @@ class RenderTest(unittest.TestCase):
         with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
             run = json.load(handle)
         text, meta = self.render(run_dir, run)
-        self.assertEqual("GO", meta["verdict"])
+        self.assertEqual("NO-GO", meta["verdict"])
         self.assertIn("**11** known failures", text)
-        self.assertIn("| New regressions | No failures outside the known baseline | 0 new failures | PASS |", text)
+        self.assertIn("pre-existing", text)
+        self.assertIn("| Failures | No failed cases, known or new | "
+                      "11 failed: 0 new, 11 known | FAIL |", text)
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 
@@ -387,19 +411,24 @@ class RenderTest(unittest.TestCase):
         profiles = [
             {"name": "ltp:posix-cv-smoke", "preflight": "PASS", "result": "PASS",
              "duration_ms": 5000, "class": "passed", "cleanup": "PASSED"},
-            {"name": "ltp:posix-io", "preflight": "PASS", "result": "PASS",
+            {"name": "ltp:posix-io", "preflight": "PASS", "result": "FAIL",
              "duration_ms": 9000, "class": "known_failures", "cleanup": "PASSED"},
         ]
         text, meta = rpr.render(run, run_dir, profiles)
-        self.assertIn("### Profile summary", text)
-        self.assertIn("| ltp:posix-io | PASS | PASS | 9.0s | known_failures | PASSED |", text)
-        self.assertIn("Container lane **PASSED**; ran **2** profiles, **2** passed, "
-                      "**0** failed.", text)
-        self.assertIn("| Profiles |", text)
-        self.assertIn("All **2** profiles ran without new regressions", text)
+        self.assertIn("### Module summary", text)
+        self.assertIn("| LTP | 2 | PASS | FAIL | 14.0s | known_failures | PASSED |", text)
+        self.assertIn("Container lane **FAILED**; ran **2** profiles in **1** module, "
+                      "**0** of **1** module passed.", text)
+        self.assertIn("All **11** failures are pre-existing known-baseline failures", text)
+        self.assertIn("| Modules | Every module and every suite passed | "
+                      "0/1 modules passed | FAIL |", text)
+        self.assertIn("| Failures | No failed cases, known or new | "
+                      "11 failed: 0 new, 11 known | FAIL |", text)
+        self.assertIn("The release decision is NO-GO because **11** known-baseline failures", text)
+        self.assertIn("**1** of **1** module did not pass.", text)
         # The per-run deploy table would claim one profile covered every run.
         self.assertNotIn("### Deploy", text)
-        self.assertEqual("GO", meta["verdict"])
+        self.assertEqual("NO-GO", meta["verdict"])
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 
@@ -417,7 +446,7 @@ class RenderTest(unittest.TestCase):
         text, meta = rpr.render(run, run_dir, profiles)
         self.assertEqual("NO-GO", meta["verdict"])
         self.assertIn("> [!CAUTION]", text)
-        self.assertIn("**1** of **2** profiles did not pass", text)
+        self.assertIn("**1** of **1** module did not pass", text)
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assert_public(text)
 
@@ -508,6 +537,16 @@ class AttributionTest(unittest.TestCase):
             run["risks"] = risks
         return rpr.render(run, run_dir)
 
+    def test_timestamped_key_error_is_dropped(self):
+        text, meta = self._render([
+            {"case": "fetch01", "status": "FAILED",
+             "error": "2026/12/13 18:56:15.327 WARN client session heartbeat",
+             "group": "g-ltp-eio"},
+        ])
+        self.assertNotIn("18:56:15", text)
+        self.assertIn("| fetch01 | ltp:posix-cv-smoke | FAILED | - | g-ltp-eio |", text)
+        self.assertEqual([], rpr.validate_document(text, meta["date"]))
+
     def test_failure_analysis_reaches_the_report(self):
         text, meta = self._render([
             {"case": "fetch01", "status": "FAILED", "error": "EIO on replay",
@@ -529,7 +568,8 @@ class AttributionTest(unittest.TestCase):
         self.assertIn("- Model class: **pre_existing_failure**; confidence: **medium**", text)
         self.assertIn("- Related issue: **1701**", text)
         self.assertIn("- Replay path still returns EIO", text)
-        self.assertIn("| Failure attribution | Every failed case is assigned to a root-cause group "
+        self.assertIn("| Failure attribution | "
+                      "Every failed case record is assigned to a root-cause group "
                       "| 2/2 failed case records attributed; 1 root-cause group | PASS |", text)
         self.assertEqual([], rpr.validate_document(text, meta["date"]))
         self.assertNotIn("/data/", text)
@@ -796,6 +836,11 @@ class ValidatorTest(unittest.TestCase):
 
     def test_rejects_ip(self):
         self.assert_rejected(self.text.replace("No defects", "10.0.0.1 No defects"), "IPv4")
+
+    def test_rejects_precise_timestamp(self):
+        self.assert_rejected(
+            self.text.replace("No defects", "2026/12/13 18:56:15.327 No defects"),
+            "timestamp")
 
     def test_rejects_h1(self):
         self.assert_rejected(self.text.replace("## Test results", "# Test results"), "H1")

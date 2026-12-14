@@ -17,7 +17,8 @@ cap; a failing job does not stop the rest, and `lane.json` records all of them.
    rejects a checkout whose predicted version ends in `-dirty`.
 3. `docker` and `timeout` are on PATH; the plan image is pullable as a digest.
 4. Run from the cvtest repo root; the executor mounts `REPO_DIR` at `/workspace`
-   read-only and this repo at its own path.
+   read-write and this repo at `/cvtest`. Jobs only write build and test
+   artifacts under `/workspace/target`, never tracked files.
 
 ## Execute
 

@@ -38,11 +38,21 @@ DEFAULT_SUITES = (
     "ltp:syscalls-jfs",
     "xfstests:generic",
 )
-TOGGLE_MODULES = ("nextest", "perf")
+TOGGLE_MODULES = ("nextest", "perf", "curvine-ci")
+# Module ids are not env-safe as-is (curvine-ci would read RUN_CURVINE-CI).
+TOGGLE_ENV = {
+    "nextest": "RUN_NEXTEST",
+    "perf": "RUN_PERF",
+    "curvine-ci": "RUN_CURVINE_CI",
+}
 
 
 class PlanError(Exception):
     pass
+
+
+def toggle_env(module):
+    return TOGGLE_ENV.get(module) or "RUN_" + module.upper().replace("-", "_")
 
 
 def enabled(env, name, default=True):
@@ -73,7 +83,7 @@ def module_ids(chosen, env):
         if module not in ids:
             ids.append(module)
     for module in TOGGLE_MODULES:
-        if enabled(env, "RUN_" + module.upper()) and module not in ids:
+        if enabled(env, toggle_env(module)) and module not in ids:
             ids.append(module)
     return ids
 

@@ -663,6 +663,26 @@ class LtpEvidenceTest(unittest.TestCase):
         self.assertEqual(counts["report_errors"], 1)
         self.assertEqual(counts["source_failed"], 1)
 
+    def test_xfstests_failed_cases_come_from_result_json(self):
+        path = os.path.join(self.tmp, "result.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({
+                "test_cases": [
+                    {"name": "generic/001", "status": "PASSED"},
+                    {"name": "generic/035", "status": "FAILED"},
+                    {"name": "/abs/name", "status": "FAILED"},
+                ],
+                "known_failures": {
+                    "known_cases": ["generic/035"], "new_cases": [],
+                    "stale_entries": ["generic/363"],
+                },
+            }, handle)
+        failed_cases, classification = runner._xfstests_evidence(
+            path, "xfstests:generic")
+        self.assertEqual([case["case"] for case in failed_cases], ["generic/035"])
+        self.assertEqual(failed_cases[0]["group"], "g-xfstests-generic")
+        self.assertEqual(classification, {"known": 1, "new": 0, "stale": 1})
+
     def test_attribution_groups_every_case(self):
         suites = [{
             "suite": "ltp:posix-cv-smoke",

@@ -6,6 +6,6 @@
   "deploy": true,
   "build": ["core", "fuse"],
   "params": {"small_file_count": "200000", "threads": "16", "fio_timeout": "0"},
-  "budget": 5400,
+  "budget": 9000,
   "max_parallel": 1
 }

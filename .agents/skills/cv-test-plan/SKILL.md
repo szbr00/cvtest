@@ -50,7 +50,7 @@ and rebuild rather than patching the JSON.
 | --- | --- | --- | --- | --- |
 | curvine-ci | test | no | — | 3600 |
 | nextest | test | no | — | 7200 |
-| perf | perf | yes | — | 2700 |
+| perf | perf | yes | — | 5400 |
 | ltp | suite | yes | posix-cv-smoke, fs_perms_simple, fsx, fs_bind, smoketest, io, fs-jfs, syscalls-jfs (extra: env-probe) | 600–4200 per suite |
 | xfstests | suite | yes | generic | 5400 |
 

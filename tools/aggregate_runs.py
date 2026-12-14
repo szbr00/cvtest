@@ -77,6 +77,10 @@ def profile_row(run, run_dir):
     else:
         preflight_state = report.DEPLOY_STATUS.get(preflight.get("status"), "FAIL")
     status = run.get("status")
+    failed_suites = sum(
+        1 for entry in run.get("suites") or []
+        if isinstance(entry, dict)
+        and int((entry.get("counts") or {}).get("failed") or 0) > 0)
     duration = 0
     for stage in run.get("deploy") or []:
         if isinstance(stage, dict):
@@ -84,12 +88,16 @@ def profile_row(run, run_dir):
     for entry in run.get("suites") or []:
         if isinstance(entry, dict):
             duration += int(entry.get("duration_ms") or 0)
+    # The lane keeps a run passed when every failure is known; the report still
+    # counts it as not passed, while the class column names the reason.
+    passed = status == "passed" and failed_suites == 0
     return {
         "name": profile_name(run, run_dir),
         "preflight": preflight_state,
-        "result": "PASS" if status in ("passed", "known_failures") else "FAIL",
+        "result": "PASS" if passed else "FAIL",
         "duration_ms": duration,
-        "class": CLASS_OF_STATUS.get(status, "failed"),
+        "class": ("known_failures" if status == "passed" and failed_suites
+                  else CLASS_OF_STATUS.get(status, "failed")),
         "cleanup": "PASSED" if leftover == 0 else "FAILED",
     }
 

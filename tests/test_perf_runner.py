@@ -93,6 +93,13 @@ class FioCommandTest(unittest.TestCase):
                                 timeout=0)
         self.assertEqual(cmd[cmd.index("--timeout") + 1], "0")
 
+    def test_fio_threads_decouple_from_metadata_threads(self):
+        # The historical caliber is 40 metadata threads with 16 FIO jobs;
+        # reusing the metadata thread count would change the FIO table.
+        cmd = perf._fio_command("/test/fio-bench.py", "/curvine-fuse", 40,
+                                fio_threads=16)
+        self.assertEqual(cmd[cmd.index("--threads") + 1], "16")
+
 
 class DistBinaryTest(unittest.TestCase):
     """build.sh copies binaries into dist/lib; dist/bin only holds scripts."""

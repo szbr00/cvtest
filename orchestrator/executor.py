@@ -320,6 +320,7 @@ class Executor:
                 # Leave the outer container time to report a timed-out run.
                 "NEXTEST_TIMEOUT": str(max(budget - 120, 60)),
                 "KNOWN_FAILURES": "/cvtest/config/known-failures.txt",
+                "NEXTEST_SKIPS": "/cvtest/config/nextest-skips.txt",
                 "IMAGE": self._image(job),
                 "PYTHONUNBUFFERED": "1",
                 "HOST_UID": str(os.getuid()),
@@ -428,6 +429,8 @@ class Executor:
                                           or params.get("small_file_count") or "200000"),
                 "PERF_THREADS": (os.environ.get("CVTEST_PERF_THREADS")
                                  or params.get("threads") or "16"),
+                "PERF_FIO_THREADS": (os.environ.get("CVTEST_PERF_FIO_THREADS")
+                                     or params.get("fio_threads") or "16"),
                 "PERF_FIO_FILE_SIZE": (os.environ.get("CVTEST_PERF_FIO_FILE_SIZE")
                                        or params.get("fio_file_size") or ""),
                 "PERF_FIO_TIMEOUT": (os.environ.get("CVTEST_PERF_FIO_TIMEOUT")

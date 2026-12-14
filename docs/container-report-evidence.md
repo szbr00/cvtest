@@ -57,7 +57,7 @@ Baseline VALUE | VALUE delta | Baseline P99 | P99 delta | Status`）与 FIO
 ```
 
 2. **只写本轮实测值。** baseline 值、delta、单行 status 一律由链路侧从
-   `config/full-chain-perf-baseline.json` 计算，阈值沿用 perf_runner 的
+   `config/container-perf-baseline.json` 计算，阈值沿用 perf_runner 的
    `-20% / -10%`（吞吐）与 `+50% / +15%`（P99）。两边各算一份必然漂移，因此
    baseline 不写进 run.json。
 3. **`item` 字面量必须与 baseline key 完全一致**（大小写、单空格敏感）：metadata
@@ -69,11 +69,14 @@ Baseline VALUE | VALUE delta | Baseline P99 | P99 delta | Status`）与 FIO
    `samples` / `errors` 必须是整数）。
 5. 证据文件：`evidence.*` 用 run 目录内相对路径，原始 payload 留在 artifact，
    不进公开报告。
-6. **基线可比性（最需要测试侧决策的一条）**：现有
-   `config/full-chain-perf-baseline.json` 是从 2026-10-05 报告反推的近似值（文件头
-   已注明），且采自物理机；GitHub runner 容器与之不可直接比。建议第一版 gate 固定
-   `report_only`，同时按容器环境连续 ≥5 晚冻结中位数，产出 `schema_version: 2` +
-   `environment: "container-gha"` 的新基线，之后再纳入阻塞门禁。
+6. **基线可比性**：`config/full-chain-perf-baseline.json` 是从 2026-10-05 报告反推的
+   近似值（文件头已注明），且采自物理机，容器结果不能直接与它比。容器 lane 现在使用
+   独立的 `config/container-perf-baseline.json`（`schema_version: 2`,
+   `environment: "cloud-container"`）：由 cv103 上 2026-12-11/12/13 三晚 nightly
+   实测取逐项中位数冻结，文件内保存了 host / image / workload 全部溯源信息以及每项
+   的逐晚观测值（`observed`），即使运行目录被保留策略清理也能追溯。三晚样本仍少于
+   建议的 5 晚，属临时基线；凑满 5 晚或 host、镜像、workload 变化时需重新冻结。门禁
+   维持 `report_only`，确认稳定后再改 `blocking`。
 
 ## C. 根因分组与失败用例明细
 

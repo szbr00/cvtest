@@ -45,6 +45,29 @@ opt-in:
 A classic PAT would need the `repo` scope. The receiving repository commits with
 its own `GITHUB_TOKEN`; cvtest never gets direct write access to the public site.
 
+## Cloud nightly auto-publish
+
+The cloud nightly (`cv103`) stops at a validated draft; publication runs on the
+workstation, where the repository credential already lives:
+
+1. `tools/nightly/fetch_night.py` mirrors the newest completed night (default:
+   started at most 24 hours ago) — `run.json` evidence and the rendered draft
+   only; logs and artifacts stay on the host.
+2. The attribution agent writes `analysis.json`, runs
+   `lanes/attribute_failures.py` on the mirror, re-aggregates, re-renders and
+   validates, then calls `tools/nightly/publish_night.py --run <mirror>
+   --mode agent`.
+3. If no marker exists for that night by 08:40 or 10:40 local time, the user
+   timer `cvtest-report-fallback` runs `fetch_night.py` and publishes the
+   unattributed draft with `--mode fallback`.
+
+`publish_night.py` records one marker per night under
+`/data/cvtest-nightly-state`: the fallback never overwrites an attributed
+report, while the agent may replace a fallback one and skips its own identical
+output. Dispatch still goes through `publish_public_report.py`; tokens stay on
+the workstation and are never copied to the nightly host. Stale evidence is
+refused instead of being republished.
+
 ## Rollout and withdrawal
 
 Landing happens against the staging repository (`szbr00/test-reports`, Pages at
@@ -131,7 +154,10 @@ nothing about what did not.
 
 The performance block is optional too. `run.performance` holds this run's
 measurements and nothing else; the baseline, the deltas and the per-row verdict
-come from `config/full-chain-perf-baseline.json` (override with `--baseline`):
+come from `config/container-perf-baseline.json` (override with `--baseline`).
+That file is frozen per container environment and carries its host, image and
+workload provenance; `config/full-chain-perf-baseline.json` serves only the
+full-chain report:
 
 - `#### Metadata operations` and `#### FIO read and write` print measured values
   next to the frozen baseline, the percentage delta and the row status.

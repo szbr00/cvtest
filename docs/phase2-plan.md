@@ -506,7 +506,8 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      2000/256M 只用于诊断，不保留为默认。按原口径落地后，模块日常参数
      为 `small_file_count = "200000"`、`threads = "16"`、
      `fio_timeout = "0"`（关闭产品 300 s/项上限，FIO 恢复 fio-bench
-     默认的 1 GiB/任务缩放），预算 5400 s（perf 超时 5100 s），整晚
+     默认的 1 GiB/任务缩放），预算 9000 s（perf 超时 8700 s；12-10 校准
+     时为 5400/5100，后按下面 3442 s + 1061 s 的实测上调），整晚
      约 3 小时 25 分。`params.fio_file_size`（如 256M）仍保留为校准
      能力，端到端验证 profile passed：metadata 5 行、FIO 12/12 项、
      0 错误，总耗时 73 s（256K 随机写 0.6 GiB/s/2460 IOPS、1M
@@ -536,7 +537,8 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
      约为 curvine 路径的 10 倍。`perf_runner` 现在把 `fio_timeout=0`
      显式透传为关闭上限，并改为只解第一个 JSON 文档（fio-bench 在 JSON
      之后打印清理行，整串解析会得到 0 行）；日常模块配置已按原口径改为
-     200000/16/fio_timeout=0、预算 5400。冻结基线尚未重做，如下文所述
+     200000/16/fio_timeout=0、预算 9000（12-10 为 5400，见上文实测上调）。
+     冻结基线尚未重做，如下文所述
      现有基线只作参考，不参与门禁。
 3. **chaos（故障注入）**：容器内自建集群，**只提供注入接口，不硬编码场景**；
    agent 观察运行中的集群后自行决定注入时机与类型（kill/pause/resume、
@@ -594,6 +596,13 @@ suite 类模块额外声明 `"suites"` 与 `"suite_budgets"`（见
   `.agents/skills/` 并在根 `AGENTS.md` 的 `<skills_system>` 注册，
   `.cursor/.claude/.github/skills` 指向 canonical 目录。本步只落文本与接口，
   不做 dry run；nightly 接线完成后再进入链路联调。
+- **dry run（2026-12-11）**：按 skill 文本从 8d2ca09 走通 plan → check →
+  `lane run --dry-run` → 用 12-10 夜证据 aggregate/render/validate →
+  `publish --dry-run`（probe 通道，未发送）。plan digest 重放一致
+  （b5588fee…），坏 digest / 坏报告分别以 exit 2 拒绝；dry-run 不启动容器、
+  不落 runs。核对中修正三处文本漂移：perf 预算 2700→5400、`/workspace`
+  挂载为读写（仅写 target/）、报告须先 aggregate `<night>/jobs` 再
+  `render --aggregate`。凭据未进入会话与磁盘。
 - **chaos 接口（2026-12-10）**：`tools/chaos/inject.py` 以 cvdeploy 的
   `cluster.json` 为唯一实例描述，暴露 `list-kinds` 与
   kill/pause/resume/fill/clean-fill/drop/restore/skew/unskew/status；

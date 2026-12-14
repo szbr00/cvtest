@@ -119,12 +119,13 @@ def _run(cmd, log_path):
     return proc.returncode, proc.stdout or ""
 
 
-def _fio_command(fio_script, mount, threads, file_size=None, timeout=None):
+def _fio_command(fio_script, mount, threads, file_size=None, timeout=None,
+                 fio_threads=None):
     cmd = [
         sys.executable, str(fio_script),
         "--directory", "%s/fio-bench" % mount,
         "--bs-list", "64K,256K,1M",
-        "--threads", str(threads),
+        "--threads", str(threads if fio_threads is None else fio_threads),
         "--json",
     ]
     if file_size:
@@ -167,6 +168,8 @@ def main(argv=None):
     # threads and queue depth while bounding the bytes per item.
     parser.add_argument("--fio-file-size", default=None,
                         help="Per-job FIO file size; default lets fio-bench size it")
+    parser.add_argument("--fio-threads", type=int, default=16,
+                        help="FIO jobs; the metadata --threads is separate (default 16)")
     parser.add_argument("--fio-timeout", type=int, default=None,
                         help="Per-item FIO timeout in seconds; 0 disables, unset keeps the default")
     args = parser.parse_args(argv)
@@ -192,7 +195,8 @@ def main(argv=None):
         (out_dir / "perf-metadata.json").write_text(json.dumps(meta_payload, indent=2) + "\n")
 
     fio_cmd = _fio_command(fio_script, args.mount, args.threads,
-                           args.fio_file_size, args.fio_timeout)
+                           args.fio_file_size, args.fio_timeout,
+                           args.fio_threads)
     fio_rc, fio_out = _run(fio_cmd, out_dir / "perf-fio.log")
     fio_payload = _json_payload(fio_out) if fio_rc == 0 else None
     if fio_payload is not None:

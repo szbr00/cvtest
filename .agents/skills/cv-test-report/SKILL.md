@@ -12,24 +12,38 @@ the environment. The pipeline is fixed:
 run dirs -> aggregate_runs.py -> render_public_report.py -> publish_public_report.py
 ```
 
+For the scheduled cloud nightly, use the wrappers around that pipeline:
+
+- `python3 tools/nightly/fetch_night.py` mirrors the newest completed night
+  (24h freshness, evidence and draft only) and prints its directory.
+- `python3 tools/nightly/publish_night.py --run <mirror> --mode agent` after
+  attribution; `--mode fallback` publishes the unattributed draft at the
+  deadline. A marker under `/data/cvtest-nightly-state` makes each mode
+  idempotent and lets an attributed report replace a fallback one.
+
 Never hand-write a post into `CurvineIO/test-reports`, never `git push` there, and
 never attach raw logs, run.json or screenshots.
 
 ## 1. Aggregate (multi-profile nights only)
 
 ```bash
-python3 tools/aggregate_runs.py /data/cvtest-runs/<night> --out /tmp/aggregate.json
+python3 tools/aggregate_runs.py /data/cvtest-runs/<night>/jobs --out /tmp/aggregate.json
 ```
 
-One run directory needs no aggregation; pass it directly in step 2.
+A phase-2 lane night is one runs root with `jobs/<job>/<run>/run.json`, so point
+the aggregator at `<night>/jobs`; the nightly driver does the same. One run
+directory needs no aggregation; pass it directly in step 2.
 
 ## 2. Render (sanitize)
 
 ```bash
-python3 tools/render_public_report.py /data/cvtest-runs/<night> \
+python3 tools/render_public_report.py --aggregate /tmp/aggregate.json \
   --out /tmp/report.md \
   --meta /tmp/report-meta.json
 ```
+
+Without aggregation, pass one run directory positionally instead of
+`--aggregate`.
 
 - Exit 0 means a valid report was produced; a NO-GO report is still a valid,
   successful render.

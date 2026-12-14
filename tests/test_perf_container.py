@@ -37,6 +37,11 @@ class PerfContainerTest(unittest.TestCase):
         self.assertIn("--status deploy_failed", self.text)
         self.assertIn("--status failed", self.text)
 
+    def test_a_rerun_starts_from_an_empty_run_directory(self):
+        # Root-owned files from a previous run survive the executor's cleanup,
+        # so the container must clear its own run directory first.
+        self.assertIn('rm -rf "$run_dir"', self.text)
+
     def test_a_killed_container_does_not_look_green(self):
         # The initial seed must be aborted; perf_merge writes the verdict once
         # the measurement is in, so a kill mid-measurement stays red.

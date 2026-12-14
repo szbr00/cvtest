@@ -20,7 +20,7 @@ import sys
 SLUG = "container-lane"
 BASELINE_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "config", "full-chain-perf-baseline.json")
+    "config", "container-perf-baseline.json")
 EVENT_TYPE = "curvine-container-report"
 MAX_BYTES = 50000
 MAX_CASES = 50
@@ -29,13 +29,16 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 WEIGHT_RE = re.compile(r"^-?\d{8}$")
 SAFE_SUITE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}:[a-z0-9][a-z0-9._-]{0,63}$")
 SAFE_TOOL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
-SAFE_CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$")
+SAFE_CASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$")
 SAFE_WORD_RE = re.compile(r"^[a-z][a-z_]{0,63}$")
 
 DEPLOY_PHASES = ("preflight", "build", "artifact", "deploy", "readiness", "suite", "tests", "teardown")
 DEPLOY_STATUS = {"passed": "PASS", "failed": "FAIL", "skipped": "SKIPPED"}
 SUITE_STATUS = {"passed": "PASS", "failed": "FAIL", "skipped": "SKIPPED"}
+# The overview is per module: every LTP suite, for example, folds into one row.
+MODULE_LABELS = {"ltp": "LTP", "perf": "Performance"}
 SAFE_GROUP_RE = re.compile(r"^g-[a-z0-9][a-z0-9._-]{0,60}$")
+NEXTEST_KNOWN_RISK_RE = re.compile(r"^\d+ nextest cases remain in the known-failure baseline$")
 SAFE_ISSUE_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 # Public text whitelist for the evidence columns. Values are truncated first,
 # then validated against this charset and the FORBIDDEN patterns; anything that
@@ -85,6 +88,9 @@ FORBIDDEN = (
     (re.compile(r"<[A-Za-z/!]"), "raw HTML"),
     (re.compile(r"\\\\"), "UNC path"),
 )
+# Checked against the body only: the front matter's midnight date is expected.
+TIMESTAMP_RE = re.compile(
+    r"\b\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?\b")
 
 
 def _read_json(path):
@@ -284,15 +290,17 @@ def _perf_rows(perf, baseline, table):
 
 
 def _perf_verdicts(perf, baseline):
-    """Row verdicts across both tables: (rows below threshold, degraded rows)."""
-    failed = degraded = 0
+    """Row verdicts across both tables: below threshold, degraded, ungraded."""
+    failed = degraded = ungraded = 0
     for table in ("metadata", "fio"):
         for row in _perf_rows(perf, baseline, table)[1]:
             if row[-1] == "fail":
                 failed += 1
             elif row[-1] == "degraded":
                 degraded += 1
-    return failed, degraded
+            elif row[-1] == "unknown":
+                ungraded += 1
+    return failed, degraded, ungraded
 
 
 def _perf_row_count(perf):
@@ -368,7 +376,7 @@ def _safe_text(value, limit):
         text = text[:limit].rstrip(" ,.;:-")
     if not text or not SAFE_TEXT_RE.match(text):
         return None
-    if HEX_BLOB_RE.search(text):
+    if HEX_BLOB_RE.search(text) or TIMESTAMP_RE.search(text):
         return None
     for pattern, _ in FORBIDDEN:
         if pattern.search(text):
@@ -468,6 +476,18 @@ def _suite_details(run, run_dir):
                     classified = _read_json(sibling)
                     known = _int(classified.get("known"), None)
                     new = _int(classified.get("new"), None)
+                elif isinstance(result.get("known_failures"), dict):
+                    # xfstests records its classification inside result.json instead
+                    # of a sibling file; the suite status stays passed when every
+                    # failure is known, so the counts must be read from here.
+                    classified = result["known_failures"]
+                    known_list = classified.get("known_cases")
+                    new_list = classified.get("new_cases")
+                    known = len(known_list) if isinstance(known_list, list) else 0
+                    new = len(new_list) if isinstance(new_list, list) else 0
+                else:
+                    classified = None
+                if classified is not None:
                     known_cases = _safe_cases(classified.get("known_cases"))
                     new_cases = _safe_cases(classified.get("new_cases"))
                     stale_cases = _safe_cases(classified.get("stale_entries"))
@@ -480,13 +500,19 @@ def _suite_details(run, run_dir):
                 if isinstance(value, int) and not isinstance(value, bool):
                     return_code = value
         counts = entry.get("counts") or {}
+        failed = _int(counts.get("failed"))
+        suite_status = SUITE_STATUS.get(entry.get("status"), "FAIL")
+        if failed:
+            # A suite that reports failures is not a passing row, even when the
+            # lane accepted them as known; the Known/New columns say why.
+            suite_status = "FAIL"
         details.append({
             "tool": tool,
             "suite": suite,
-            "status": SUITE_STATUS.get(entry.get("status"), "FAIL"),
+            "status": suite_status,
             "total": _int(counts.get("total")),
             "passed": _int(counts.get("passed")),
-            "failed": _int(counts.get("failed")),
+            "failed": failed,
             "real_failed": _opt_int(counts, "real_failed"),
             "report_errors": _opt_int(counts, "report_errors"),
             "source_failed": _opt_int(counts, "source_failed"),
@@ -513,6 +539,10 @@ def compute_verdict(run, details):
     classified = [item for item in details if item["new"] is not None]
     known_total = sum(item["known"] or 0 for item in classified)
     new_total = sum(item["new"] or 0 for item in classified)
+    failed_total = sum(item["failed"] for item in details)
+    # Suites without a classification report failures that are neither known nor
+    # new; they must not be folded into the "all pre-existing" statement.
+    unclassified_total = max(failed_total - known_total - new_total, 0)
 
     if status in ("build_failed", "deploy_failed", "aborted", "timeout", "harness_error"):
         return "NO-GO", new_total, known_total
@@ -520,20 +550,15 @@ def compute_verdict(run, details):
         return "NO-GO", new_total, known_total
     if not cleanup_ok:
         return "NO-GO", new_total, known_total
-    if any(item["status"] == "FAIL" and
+    if any((item["status"] == "FAIL" or item["failed"] > 0) and
            (item["new"] is None or (item["known"] or 0) == 0) for item in details):
         return "NO-GO", new_total, known_total
-    if status == "passed":
-        if not details:
-            return "NO-GO", new_total, known_total
-        return "GO", new_total, known_total
-    if status == "known_failures":
-        if details and new_total == 0:
-            return "GO", new_total, known_total
+    if known_total:
+        # A known failure is still a failure: the release decision stays NO-GO
+        # even when every failed case is pre-existing in the baseline.
         return "NO-GO", new_total, known_total
-    if status == "failed":
-        if classified and new_total == 0 and known_total > 0:
-            return "GO", new_total, known_total
+    if status == "passed" and details:
+        return "GO", new_total, known_total
     return "NO-GO", new_total, known_total
 
 
@@ -561,6 +586,42 @@ def _case_section(title, cases, count=None, missing=None):
     return lines
 
 
+def _module_rows(profiles):
+    """Fold profile rows into one row per module, preserving first-seen order."""
+    order = []
+    rows = {}
+    for item in profiles:
+        name = item.get("name") or "unknown"
+        key = name.split(":", 1)[0] if ":" in name else name
+        label = MODULE_LABELS.get(key, key)
+        row = rows.get(label)
+        if row is None:
+            row = {"name": label, "profiles": 0, "preflight": None,
+                   "result": "PASS", "duration_ms": 0, "class": "passed",
+                   "cleanup": "PASSED"}
+            rows[label] = row
+            order.append(label)
+        row["profiles"] += 1
+        row["duration_ms"] += int(item.get("duration_ms") or 0)
+        preflight = item.get("preflight")
+        if preflight == "FAIL":
+            row["preflight"] = "FAIL"
+        elif preflight == "PASS" and row["preflight"] != "FAIL":
+            row["preflight"] = "PASS"
+        if item.get("result") == "FAIL":
+            row["result"] = "FAIL"
+            if row["class"] == "passed":
+                row["class"] = item.get("class") or "failed"
+        if item.get("cleanup") == "FAILED":
+            row["cleanup"] = "FAILED"
+    result = []
+    for label in order:
+        row = rows[label]
+        row["preflight"] = row["preflight"] or "NOT_RECORDED"
+        result.append(row)
+    return result
+
+
 def render(run, run_dir, profiles=None, baseline=None):
     date = report_date(run.get("started_at"))
     if not date:
@@ -569,6 +630,8 @@ def render(run, run_dir, profiles=None, baseline=None):
     details = _suite_details(run, run_dir)
     verdict, new_total, known_total = compute_verdict(run, details)
     go = verdict == "GO"
+    failed_total = sum(item["failed"] for item in details)
+    unclassified_total = max(failed_total - known_total - new_total, 0)
     status = run.get("status")
     cleanup = run.get("cleanup") or {}
     processes_left = _int(cleanup.get("processes_left"))
@@ -578,7 +641,7 @@ def render(run, run_dir, profiles=None, baseline=None):
     perf = run.get("performance")
     perf = perf if isinstance(perf, dict) else None
     perf_blocking = bool(perf) and perf.get("gate_mode") == "blocking"
-    perf_failed, perf_degraded = _perf_verdicts(perf, baseline) if perf else (0, 0)
+    perf_failed, perf_degraded, perf_ungraded = _perf_verdicts(perf, baseline) if perf else (0, 0, 0)
     groups = _failure_groups(run)
     group_ids = {group["id"] for group in groups}
     records = []
@@ -603,10 +666,12 @@ def render(run, run_dir, profiles=None, baseline=None):
     suite_skipped = sum(1 for item in details if item["status"] == "SKIPPED")
 
     profile_total = len(profiles or [])
-    profiles_passed = sum(1 for item in profiles or [] if item.get("result") == "PASS")
-    profiles_failed = profile_total - profiles_passed
-    if profiles and profiles_failed and go:
-        # A profile that never reached passed or known_failures is a night-level
+    modules = _module_rows(profiles or [])
+    module_total = len(modules)
+    modules_passed = sum(1 for item in modules if item["result"] == "PASS")
+    modules_failed = module_total - modules_passed
+    if modules and modules_failed and go:
+        # A module that never reached passed or known_failures is a night-level
         # regression even when its suites report no new case names.
         verdict, go = "NO-GO", False
     perf_blocked = False
@@ -616,13 +681,19 @@ def render(run, run_dir, profiles=None, baseline=None):
         verdict, go, perf_blocked = "NO-GO", False, True
 
     if profiles:
-        headline = ("Container lane **%s**; ran **%d** profiles, **%d** passed, "
-                    "**%d** failed."
-                    % ("PASSED" if go else "FAILED", profile_total, profiles_passed,
-                       profiles_failed))
-    elif go and known_total:
-        headline = ("Container lane **PASSED** with **%d** known %s; no new regressions."
-                    % (known_total, _plural(known_total, "failure")))
+        headline = ("Container lane **%s**; ran **%d** profiles in **%d** %s, "
+                    "**%d** of **%d** %s passed."
+                    % ("PASSED" if go else "FAILED", profile_total, module_total,
+                       _plural(module_total, "module"), modules_passed, module_total,
+                       _plural(module_total, "module")))
+        if known_total and not new_total and not unclassified_total:
+            headline += (" All **%d** %s are pre-existing known-baseline failures; "
+                         "no new regressions were found."
+                         % (known_total, _plural(known_total, "failure")))
+        elif known_total and not new_total:
+            headline += (" **%d** of the **%d** failures are pre-existing in the "
+                         "baseline; **%d** are unclassified."
+                         % (known_total, failed_total, unclassified_total))
     elif go:
         headline = "Container lane **PASSED**; no failures were reported."
     elif status == "build_failed":
@@ -633,38 +704,57 @@ def render(run, run_dir, profiles=None, baseline=None):
         headline = ("Container lane **FAILED**; the suites ran clean but **%d** measured "
                     "%s fell below the frozen baseline."
                     % (perf_failed, _plural(perf_failed, "row")))
+    elif known_total and not new_total and not unclassified_total:
+        headline = ("Container lane **FAILED**; **%d** known %s, all pre-existing in the "
+                    "baseline; no new regressions were found."
+                    % (known_total, _plural(known_total, "failure")))
+    elif known_total and not new_total:
+        headline = ("Container lane **FAILED**; **%d** %s reported, **%d** pre-existing "
+                    "in the baseline and **%d** unclassified."
+                    % (failed_total, _plural(failed_total, "failure"), known_total,
+                       unclassified_total))
     else:
-        headline = ("Container lane **FAILED**; **%d** new %s %s detected."
-                    % (new_total, _plural(new_total, "failure"),
-                       "was" if new_total == 1 else "were"))
+        parts = []
+        if new_total:
+            parts.append("**%d** new %s"
+                         % (new_total, _plural(new_total, "failure")))
+        if unclassified_total:
+            parts.append("**%d** unclassified %s"
+                         % (unclassified_total, _plural(unclassified_total, "failure")))
+        headline = ("Container lane **FAILED**; %s detected." % " and ".join(parts)
+                    if parts else "Container lane **FAILED**; the suites did not pass.")
 
     build_ok = status != "build_failed"
     build_actual = "failed" if status == "build_failed" else (
         "completed" if run.get("build") or run.get("suites") else "not recorded")
-    suite_ok = suite_total > 0 and all(
-        item["status"] in ("PASS", "SKIPPED")
-        or (item["new"] == 0 and (item["known"] or 0) > 0) for item in details)
-    new_ok = new_total == 0 and not any(
-        item["status"] == "FAIL" and
-        (item["new"] is None or (item["known"] or 0) == 0) for item in details)
+    suite_ok = suite_total > 0 and known_total == 0 and all(
+        item["status"] in ("PASS", "SKIPPED") and item["failed"] == 0
+        for item in details)
     cleanup_ok = processes_left == 0 and mounts_left == 0
 
+    # Any failure blocks the release, so the gate is the failure count itself;
+    # the known/new split is the breakdown, not a separate pass/fail condition.
+    if failed_total:
+        fail_actual = "%d failed: %d new, %d known" % (
+            failed_total, new_total, known_total)
+        if unclassified_total:
+            fail_actual += ", %d unclassified" % unclassified_total
+    else:
+        fail_actual = "0 failed"
     quality_rows = [
-        _gate_row("Profiles" if profiles else "Container lane",
-                  "Every profile deployed and every suite passed or was classified as known"
+        _gate_row("Modules" if profiles else "Container lane",
+                  "Every module and every suite passed"
                   if profiles else
-                  "Deploy completed and every suite passed or was classified as known",
-                  "%d/%d profiles passed, %d known %s"
-                  % (profiles_passed, profile_total, known_total, _plural(known_total, "failure"))
+                  "Deploy completed and every suite passed",
+                  "%d/%d modules passed" % (modules_passed, module_total)
                   if profiles else
-                  "%d/%d suites passed, %d skipped, %d known %s"
-                  % (suite_passed, suite_total, suite_skipped, known_total,
-                     _plural(known_total, "failure")),
-                  profiles_failed == 0 if profiles else suite_ok),
-        _gate_row("New regressions",
-                  "No failures outside the known baseline",
-                  "%d new %s" % (new_total, _plural(new_total, "failure")),
-                  new_ok),
+                  "%d/%d suites passed, %d skipped"
+                  % (suite_passed, suite_total, suite_skipped),
+                  modules_failed == 0 if profiles else suite_ok),
+        _gate_row("Failures",
+                  "No failed cases, known or new",
+                  fail_actual,
+                  failed_total == 0),
         _gate_row("Build",
                   "Scoped build produced a usable dist",
                   build_actual,
@@ -681,35 +771,39 @@ def render(run, run_dir, profiles=None, baseline=None):
         if not records:
             actual = "%d root-cause %s; no case records" % (
                 len(groups), _plural(len(groups), "group"))
+        # Failures whose suite records no case (xfstests keeps only the count)
+        # are listed with the known failures but cannot carry a group here.
+        uncovered = max(failed_total - len(records), 0)
+        if uncovered > 0:
+            actual += "; %d %s without a case record" % (
+                uncovered, _plural(uncovered, "failure"))
         quality_rows.append(_gate_row(
             "Failure attribution",
-            "Every failed case is assigned to a root-cause group",
+            "Every failed case record is assigned to a root-cause group",
             actual, attributed == len(records)))
     if perf:
         measured = _perf_row_count(perf)
+        if measured and perf_ungraded == measured:
+            perf_actual = "%d measured %s; no frozen baseline yet" % (
+                measured, _plural(measured, "row"))
+        else:
+            perf_actual = ("%d measured %s; %d degraded, %d below the baseline threshold"
+                           % (measured, _plural(measured, "row"),
+                              perf_degraded, perf_failed))
+            if perf_ungraded:
+                perf_actual += ", %d ungraded" % perf_ungraded
         quality_rows.append(_gate_row(
             "Performance",
             "Every measured row stays within the frozen baseline" if perf_blocking
             else "Report only; the numbers never block a release",
-            "%d measured %s; %d degraded, %d below the baseline threshold"
-            % (measured, _plural(measured, "row"), perf_degraded, perf_failed),
+            perf_actual,
             not (perf_blocking and perf_failed)))
 
     if profiles and go:
-        conclusion = ("All **%d** profiles ran without new regressions; **%d** known %s "
-                      "remain in the baseline."
-                      % (profile_total, known_total, _plural(known_total, "failure")))
-        if known_total == 0:
-            conclusion = "All **%d** profiles passed with no failures." % profile_total
-    elif profiles:
-        conclusion = ("**%d** of **%d** profiles did not pass. Resolve them before the "
-                      "next release decision." % (profiles_failed, profile_total))
+        conclusion = ("All **%d** %s passed with no failures."
+                      % (module_total, _plural(module_total, "module")))
     elif go:
-        conclusion = ("The container lane passed. No new regressions were found; "
-                      "**%d** known %s remain in the baseline."
-                      % (known_total, _plural(known_total, "failure")))
-        if known_total == 0:
-            conclusion = "The container lane passed with no failures."
+        conclusion = "The container lane passed with no failures."
     elif status == "build_failed":
         conclusion = ("The build failed, so deploy and suites were not attempted. "
                       "Fix the build before the next release decision.")
@@ -722,6 +816,19 @@ def render(run, run_dir, profiles=None, baseline=None):
         conclusion = ("The suites ran clean, but **%d** measured %s fell below the frozen "
                       "baseline. Review the benchmark before the next release decision."
                       % (perf_failed, _plural(perf_failed, "row")))
+    elif known_total and not new_total and not unclassified_total:
+        conclusion = ("The release decision is NO-GO because **%d** known-baseline %s were "
+                      "reported. They are pre-existing and no new regressions were found."
+                      % (known_total, _plural(known_total, "failure")))
+        if profiles and modules_failed:
+            conclusion += (" **%d** of **%d** %s did not pass."
+                           % (modules_failed, module_total,
+                              _plural(module_total, "module")))
+        conclusion += " Clear them before the next GO decision."
+    elif profiles:
+        conclusion = ("**%d** of **%d** %s did not pass. Resolve them before the "
+                      "next release decision."
+                      % (modules_failed, module_total, _plural(module_total, "module")))
     else:
         conclusion = ("The container lane did not pass. Review the failed suites and "
                       "new failures before the next release decision.")
@@ -752,12 +859,12 @@ def render(run, run_dir, profiles=None, baseline=None):
     lines += ["", "### Conclusion", "", conclusion, "", "## Test results", ""]
 
     if profiles:
-        lines += ["### Profile summary", ""]
+        lines += ["### Module summary", ""]
         lines += _table(
-            ["Profile", "Preflight", "Result", "Duration", "Class", "Cleanup"],
-            [[item["name"], item["preflight"], item["result"],
+            ["Module", "Profiles", "Preflight", "Result", "Duration", "Class", "Cleanup"],
+            [[item["name"], item["profiles"], item["preflight"], item["result"],
               _duration(item["duration_ms"]), item["class"], item["cleanup"]]
-             for item in profiles],
+             for item in modules],
         )
         lines.append("")
 
@@ -955,15 +1062,23 @@ def render(run, run_dir, profiles=None, baseline=None):
                 lines.append("")
 
     stale = _unique(case for item in details for case in (item["stale_cases"] or []))
-    risks = _risks(run)
+    # The nextest lane reports its own baseline count; the report owns the
+    # aggregate over every suite, so that partial line is replaced below.
+    risks = [risk for risk in _risks(run)
+             if not NEXTEST_KNOWN_RISK_RE.match(risk)]
+    if known_total:
+        risks.insert(0, "**%d** known %s remain in the nightly baseline; they are "
+                        "pre-existing, not new regressions."
+                        % (known_total, _plural(known_total, "failure")))
     issues = _unique(group["issue"] for group in groups if group["issue"])
     lines += ["## Follow-up", "", "### Defects and fixes", ""]
     if not go and new_total:
         lines.append("Open a product defect for each new failure case, then rerun the lane.")
+    elif not go and known_total and known_total == failed_total:
+        lines.append("No new defects: the failures are pre-existing known-baseline failures. "
+                     "Clear them before the next GO decision, then rerun the lane.")
     elif not go:
         lines.append("Attribute the failed phase, fix the cause, then rerun the lane.")
-    elif known_total:
-        lines.append("Known failures stay in the baseline until they pass consistently.")
     else:
         lines.append("No defects were found in this run.")
     if issues:
@@ -975,9 +1090,6 @@ def render(run, run_dir, profiles=None, baseline=None):
     elif stale:
         lines.append("**%d** baseline %s no longer failed; remove them in a reviewed change."
                      % (len(stale), _plural(len(stale), "entry", "entries")))
-    elif known_total:
-        lines.append("**%d** known %s remain in the nightly baseline."
-                     % (known_total, _plural(known_total, "failure")))
     else:
         lines.append("No known risks were recorded.")
     lines += ["", "### Next actions", ""]
@@ -1033,6 +1145,8 @@ def validate_document(text, expected_date=None):
     for pattern, label in FORBIDDEN:
         if pattern.search(text):
             errors.append("forbidden %s in report" % label)
+    if TIMESTAMP_RE.search(body):
+        errors.append("precise timestamp in report")
     if "<" in text:
         errors.append("raw angle bracket in report")
     alerts = body.count("> [!TIP]") + body.count("> [!CAUTION]")

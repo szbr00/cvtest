@@ -1,0 +1,448 @@
+{
+  "schema_version": 2,
+  "environment": "cloud-container",
+  "collected_at": "2026-12-13",
+  "frozen_at": "2026-12-14",
+  "source": "Median of 3 container-lane nightly performance runs on cv103 (2026-12-11, 2026-12-12, 2026-12-13). Provisional: docs/container-report-evidence.md asks for 5+ consecutive nights; re-freeze when a fifth comparable night exists or when the host, harness image, or workload conditions change.",
+  "method": "Per-item median of the measured throughput (metadata value / fio speed_gib_s) and p99 latency across the included runs; consumed by tools/render_public_report.py as the frozen baseline.",
+  "gate_mode": "report_only",
+  "thresholds": {
+    "throughput_fail_pct": -20.0,
+    "throughput_degraded_pct": -10.0,
+    "p99_fail_pct": 50.0,
+    "p99_degraded_pct": 15.0
+  },
+  "host": {
+    "name": "cv103",
+    "address": "10.209.16.103",
+    "os": "Ubuntu 24.04.3 LTS",
+    "kernel": "6.8.0-88-generic",
+    "arch": "x86_64",
+    "cpu_model": "Intel(R) Xeon(R) 6982P-C",
+    "cpus": 16,
+    "cores_per_socket": 8,
+    "threads_per_core": 2,
+    "sockets": 1,
+    "memory_total_kib": 129280344,
+    "disks": [
+      {
+        "name": "nvme0n1",
+        "model": "Alibaba Cloud Elastic Block Storage",
+        "size": "20G",
+        "rotational": false,
+        "mounts": [
+          "/"
+        ]
+      },
+      {
+        "name": "nvme1n1",
+        "model": "Ali ECS NVMe Instance Storage",
+        "size": "3.5T",
+        "rotational": false,
+        "mounts": [
+          "/data/data1"
+        ]
+      },
+      {
+        "name": "nvme2n1",
+        "model": "Alibaba Cloud Elastic Block Storage",
+        "size": "50G",
+        "rotational": false,
+        "mounts": [
+          "/var/lib/container",
+          "/var/lib/containerd",
+          "/var/lib/kubelet",
+          "/var/log/pods"
+        ]
+      }
+    ],
+    "docker_version": "29.1.3",
+    "docker_data_root": "/data/data1/docker",
+    "docker_storage_fs": "xfs",
+    "docker_storage_device": "nvme1n1",
+    "docker_root_fs": "xfs"
+  },
+  "container": {
+    "guest_os": "Rocky Linux 9.3 (Blue Onyx)",
+    "harness_image": "sha256:e5aadd2bdf75b6d63871326b1a468b5ca624a589acd554e47ed3650cf4b59ac3",
+    "image_kind": "local",
+    "toolchain": "rustc 1.98.1 (48a229cea 2026-09-01)"
+  },
+  "workload": {
+    "threads": 16,
+    "small_file_count": 200000,
+    "duration_seconds": 6655,
+    "mount": "fuse",
+    "fs_type": "curvine",
+    "fuse_mount_options": [],
+    "worker_count": 1,
+    "tables": [
+      "metadata",
+      "fio"
+    ],
+    "mount_path": "/curvine-fuse",
+    "fuse_enabled": true,
+    "reset_policy": "clean"
+  },
+  "runs": [
+    {
+      "run_id": "20261211T183648Z",
+      "report_date": "2026-12-11",
+      "commit": "ec0c9356452a2c4fb4b96dbddb9e85cff924dd46",
+      "image": "sha256:e5aadd2bdf75b6d63871326b1a468b5ca624a589acd554e47ed3650cf4b59ac3",
+      "duration_seconds": 6651,
+      "started_at": "2026-12-11T19:25:22Z",
+      "finished_at": "2026-12-11T21:16:26Z"
+    },
+    {
+      "run_id": "20261212T183523Z",
+      "report_date": "2026-12-12",
+      "commit": "ec0c9356452a2c4fb4b96dbddb9e85cff924dd46",
+      "image": "sha256:e5aadd2bdf75b6d63871326b1a468b5ca624a589acd554e47ed3650cf4b59ac3",
+      "duration_seconds": 6659,
+      "started_at": "2026-12-12T19:22:17Z",
+      "finished_at": "2026-12-12T21:13:29Z"
+    },
+    {
+      "run_id": "20261213T183326Z",
+      "report_date": "2026-12-13",
+      "commit": "4519b75ce414dec57ecea3e911fc03a3399f8cff",
+      "image": "sha256:e5aadd2bdf75b6d63871326b1a468b5ca624a589acd554e47ed3650cf4b59ac3",
+      "duration_seconds": 6655,
+      "started_at": "2026-12-13T19:28:19Z",
+      "finished_at": "2026-12-13T21:19:27Z"
+    }
+  ],
+  "metadata": [
+    {
+      "item": "Create file",
+      "value": 1111.3713,
+      "p99_ms": 32.767,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 1117.0651,
+          "p99_ms": 32.767
+        },
+        "20261212T183523Z": {
+          "value": 1110.2476,
+          "p99_ms": 32.767
+        },
+        "20261213T183326Z": {
+          "value": 1111.3713,
+          "p99_ms": 32.767
+        }
+      },
+      "value_unit": "ops/s"
+    },
+    {
+      "item": "Stat file",
+      "value": 47729.4195,
+      "p99_ms": 1.023,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 48278.6015,
+          "p99_ms": 1.023
+        },
+        "20261212T183523Z": {
+          "value": 47729.4195,
+          "p99_ms": 1.023
+        },
+        "20261213T183326Z": {
+          "value": 47469.8722,
+          "p99_ms": 1.023
+        }
+      },
+      "value_unit": "ops/s"
+    },
+    {
+      "item": "Open file",
+      "value": 17216.6658,
+      "p99_ms": 2.047,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 17413.7808,
+          "p99_ms": 2.047
+        },
+        "20261212T183523Z": {
+          "value": 17216.6658,
+          "p99_ms": 2.047
+        },
+        "20261213T183326Z": {
+          "value": 16810.119,
+          "p99_ms": 2.047
+        }
+      },
+      "value_unit": "ops/s"
+    },
+    {
+      "item": "Rename file",
+      "value": 1573.4457,
+      "p99_ms": 16.383,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 1567.2999,
+          "p99_ms": 16.383
+        },
+        "20261212T183523Z": {
+          "value": 1573.4457,
+          "p99_ms": 16.383
+        },
+        "20261213T183326Z": {
+          "value": 1575.5438,
+          "p99_ms": 16.383
+        }
+      },
+      "value_unit": "ops/s"
+    },
+    {
+      "item": "Delete file",
+      "value": 2192.5395,
+      "p99_ms": 16.383,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 2186.8049,
+          "p99_ms": 16.383
+        },
+        "20261212T183523Z": {
+          "value": 2192.5395,
+          "p99_ms": 16.383
+        },
+        "20261213T183326Z": {
+          "value": 2196.5284,
+          "p99_ms": 16.383
+        }
+      },
+      "value_unit": "ops/s"
+    }
+  ],
+  "fio": [
+    {
+      "item": "Sequential write 64KB",
+      "speed_gib_s": 6.8611,
+      "p99_ms": 4.1779,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 6.7998,
+          "p99_ms": 4.2271
+        },
+        "20261212T183523Z": {
+          "value": 6.9808,
+          "p99_ms": 4.1124
+        },
+        "20261213T183326Z": {
+          "value": 6.8611,
+          "p99_ms": 4.1779
+        }
+      }
+    },
+    {
+      "item": "Sequential read 64KB",
+      "speed_gib_s": 10.929,
+      "p99_ms": 6.5208,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 10.929,
+          "p99_ms": 6.5208
+        },
+        "20261212T183523Z": {
+          "value": 11.0041,
+          "p99_ms": 6.6519
+        },
+        "20261213T183326Z": {
+          "value": 10.9066,
+          "p99_ms": 5.7999
+        }
+      }
+    },
+    {
+      "item": "Random write 64KB",
+      "speed_gib_s": 3.3236,
+      "p99_ms": 5.3412,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 3.3216,
+          "p99_ms": 5.4723
+        },
+        "20261212T183523Z": {
+          "value": 3.4965,
+          "p99_ms": 5.0135
+        },
+        "20261213T183326Z": {
+          "value": 3.3236,
+          "p99_ms": 5.3412
+        }
+      }
+    },
+    {
+      "item": "Random read 64KB",
+      "speed_gib_s": 7.2497,
+      "p99_ms": 3.9485,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 7.1813,
+          "p99_ms": 3.9158
+        },
+        "20261212T183523Z": {
+          "value": 7.4523,
+          "p99_ms": 4.3581
+        },
+        "20261213T183326Z": {
+          "value": 7.2497,
+          "p99_ms": 3.9485
+        }
+      }
+    },
+    {
+      "item": "Sequential write 256KB",
+      "speed_gib_s": 13.6869,
+      "p99_ms": 9.2406,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 13.3222,
+          "p99_ms": 9.2406
+        },
+        "20261212T183523Z": {
+          "value": 13.6869,
+          "p99_ms": 9.3716
+        },
+        "20261213T183326Z": {
+          "value": 14.0598,
+          "p99_ms": 9.2406
+        }
+      }
+    },
+    {
+      "item": "Sequential read 256KB",
+      "speed_gib_s": 15.0659,
+      "p99_ms": 16.4495,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 14.5852,
+          "p99_ms": 15.2699
+        },
+        "20261212T183523Z": {
+          "value": 15.1372,
+          "p99_ms": 17.4326
+        },
+        "20261213T183326Z": {
+          "value": 15.0659,
+          "p99_ms": 16.4495
+        }
+      }
+    },
+    {
+      "item": "Random write 256KB",
+      "speed_gib_s": 6.7199,
+      "p99_ms": 7.1107,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 6.7002,
+          "p99_ms": 6.914
+        },
+        "20261212T183523Z": {
+          "value": 6.7199,
+          "p99_ms": 8.4541
+        },
+        "20261213T183326Z": {
+          "value": 6.7312,
+          "p99_ms": 7.1107
+        }
+      }
+    },
+    {
+      "item": "Random read 256KB",
+      "speed_gib_s": 14.0969,
+      "p99_ms": 17.6947,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 13.7575,
+          "p99_ms": 17.6947
+        },
+        "20261212T183523Z": {
+          "value": 14.0969,
+          "p99_ms": 17.9569
+        },
+        "20261213T183326Z": {
+          "value": 14.7194,
+          "p99_ms": 16.9083
+        }
+      }
+    },
+    {
+      "item": "Sequential write 1MB",
+      "speed_gib_s": 15.4889,
+      "p99_ms": 24.5105,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 15.4889,
+          "p99_ms": 24.5105
+        },
+        "20261212T183523Z": {
+          "value": 15.3257,
+          "p99_ms": 25.0348
+        },
+        "20261213T183326Z": {
+          "value": 15.5794,
+          "p99_ms": 24.2483
+        }
+      }
+    },
+    {
+      "item": "Sequential read 1MB",
+      "speed_gib_s": 9.2646,
+      "p99_ms": 88.6047,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 8.3464,
+          "p99_ms": 98.0419
+        },
+        "20261212T183523Z": {
+          "value": 9.2646,
+          "p99_ms": 88.6047
+        },
+        "20261213T183326Z": {
+          "value": 10.8918,
+          "p99_ms": 79.1675
+        }
+      }
+    },
+    {
+      "item": "Random write 1MB",
+      "speed_gib_s": 7.8934,
+      "p99_ms": 834.6665,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 7.8934,
+          "p99_ms": 851.4437
+        },
+        "20261212T183523Z": {
+          "value": 7.5901,
+          "p99_ms": 834.6665
+        },
+        "20261213T183326Z": {
+          "value": 8.0849,
+          "p99_ms": 817.8893
+        }
+      }
+    },
+    {
+      "item": "Random read 1MB",
+      "speed_gib_s": 12.2418,
+      "p99_ms": 24.7726,
+      "observed": {
+        "20261211T183648Z": {
+          "value": 12.1673,
+          "p99_ms": 24.7726
+        },
+        "20261212T183523Z": {
+          "value": 12.2418,
+          "p99_ms": 24.7726
+        },
+        "20261213T183326Z": {
+          "value": 12.2699,
+          "p99_ms": 26.6076
+        }
+      }
+    }
+  ]
+}

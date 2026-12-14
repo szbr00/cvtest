@@ -82,7 +82,7 @@ class NextestContainerRetriesTest(unittest.TestCase):
             handle.write(body)
         os.chmod(path, 0o755)
 
-    def run_script(self, retries=None):
+    def run_script(self, retries=None, skips=None):
         env = {
             "HOME": self.home,
             "PATH": self.bin + os.pathsep + os.environ["PATH"],
@@ -100,6 +100,11 @@ class NextestContainerRetriesTest(unittest.TestCase):
         }
         if retries is not None:
             env["NEXTEST_RETRIES"] = retries
+        if skips is not None:
+            path = os.path.join(self.root, "nextest-skips.txt")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(skips)
+            env["NEXTEST_SKIPS"] = path
         return subprocess.run(["bash", SCRIPT], env=env,
                               capture_output=True, text=True)
 
@@ -129,6 +134,27 @@ class NextestContainerRetriesTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("NEXTEST_RETRIES", result.stderr)
         self.assertFalse(os.path.exists(self.cargo_args))
+
+    def test_stale_cases_are_skipped_by_name(self):
+        result = self.run_script(skips=(
+            "# stale test-side cases\n"
+            "\n"
+            "curvine-server::journal_test::test_x\n"
+            "  curvine-proto::proto_pipeline_test::test_y  \n"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.recorded_args()
+        self.assertEqual(args.count("-E"), 1)
+        self.assertNotIn("--skip", args)
+        expression = args[args.index("-E") + 1]
+        self.assertEqual(expression,
+                         "not ((binary_id(=curvine-server::journal_test) & "
+                         "test(=test_x)) | (binary_id(=curvine-proto::"
+                         "proto_pipeline_test) & test(=test_y)))")
+
+    def test_no_skip_list_keeps_the_filter_out(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("-E", self.recorded_args())
 
     def test_the_suite_verdict_still_comes_from_the_merged_run(self):
         result = self.run_script()

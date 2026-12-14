@@ -161,7 +161,7 @@ The performance tables in the historical report came from the
 writes a `performance` fragment into `profile.json`. The container lane now
 runs the same profile after the suites and `lanes/perf_merge.py` copies that
 block into the lane's `run.json` (with evidence paths made relative to the run
-directory). `PERF_TIMEOUT` (5100 s with the perf module's 5400 s budget) bounds
+directory). `PERF_TIMEOUT` (8700 s with the perf module's 9000 s budget) bounds
 it; `RUN_PERF=0` turns it off. The merge never touches `status`, counts, failure
 groups or the exit code, and it forces `gate_mode: report_only`, so a failed or
 slow benchmark cannot turn a green lane red. `KEEP_CLUSTER=1` skips perf because
@@ -173,8 +173,8 @@ default 1 GiB per job. `params.fio_timeout` (or `CVTEST_PERF_FIO_TIMEOUT` for a
 one-off run) is set to `0` to disable fio-bench's 300 s per-item cap: on the
 current random-write path the 256K and 1M items need roughly 354 s and 381 s,
 and the bench discards the whole FIO table on its first timeout. The measured
-cost is about 3442 s of metadata plus 1061 s of FIO, so the budget is 5400 s
-(5100 s runner cap) and the night grows by roughly 76 minutes. `params.fio_file_size`
+cost is about 3442 s of metadata plus 1061 s of FIO, and the 9000 s budget
+(8700 s runner cap) leaves headroom for a slower night. `params.fio_file_size`
 (e.g. 256M) still exists for calibration runs; those rows share block size,
 threads and queue depth but not the per-job bytes, so they are not comparable
 with the 1 GiB-per-job baseline.
@@ -212,7 +212,11 @@ file can cover a whole night: groups whose cases are absent from a given run are
 filtered out per run, and cases no group claims keep the lane's own group.
 Re-render after injecting (`tools/aggregate_runs.py`,
 `tools/render_public_report.py`) and publish through the same sanitized
-dispatch — that is the loop the nightly agent automation runs.
+dispatch — that is the loop the nightly agent automation runs. The automation
+wraps it with `tools/nightly/fetch_night.py` (mirror the newest completed
+night) and `tools/nightly/publish_night.py` (marker-guarded dispatch); the
+deadline fallback publishes the unattributed report only when no publication
+marker exists for the night.
 
 The script also carries an OpenAI-compatible caller for a deployment that puts a
 gateway of its own in front of it. That path is opt-in and holds no default: it

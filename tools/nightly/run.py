@@ -15,6 +15,7 @@ Environment (also accepted as flags):
     SUITES         comma-separated suite ids (empty = the legacy LTP eight)
     RUN_NEXTEST   0/1, default 1
     RUN_PERF      0/1, default 1
+    RUN_CURVINE_CI 0/1, default 1
     CONCURRENCY    container concurrency, default 1
     RUNS_ROOT      parent dir for the night, default /data/cvtest-nightly-runs
     RUNS_KEEP      timestamped night dirs to keep under RUNS_ROOT, default 3;
@@ -93,8 +94,19 @@ def prepare_repo(repo, fetch, branch, remote):
         check_ref_name("branch", branch)
         check_ref_name("remote", remote)
         tracking = "%s/%s" % (remote, branch)
-        git(repo, "fetch", "--prune", remote,
-            "+refs/heads/%s:refs/remotes/%s" % (branch, tracking))
+        last = None
+        for attempt in range(3):
+            try:
+                git(repo, "-c", "http.version=HTTP/1.1", "fetch", "--prune",
+                    remote,
+                    "+refs/heads/%s:refs/remotes/%s" % (branch, tracking))
+                break
+            except NightlyError as exc:
+                last = exc
+                if attempt < 2:
+                    time.sleep(15)
+        else:
+            raise last
         ahead = git(repo, "rev-list", "--count", "%s..HEAD" % tracking)
         if ahead != "0":
             raise NightlyError("REPO_DIR has %s local commit(s) not on %s; "
@@ -103,13 +115,14 @@ def prepare_repo(repo, fetch, branch, remote):
     require_clean(repo)
 
 
-def plan_env(repo, image, suites, nextest, perf, concurrency):
+def plan_env(repo, image, suites, nextest, perf, curvine_ci, concurrency):
     return {
         "COMMIT": repo_head(repo),
         "IMAGE": image,
         "SUITES": suites,
         "RUN_NEXTEST": "1" if nextest else "0",
         "RUN_PERF": "1" if perf else "0",
+        "RUN_CURVINE_CI": "1" if curvine_ci else "0",
         "CONCURRENCY": str(concurrency),
     }
 
@@ -210,6 +223,7 @@ def main(argv=None):
     parser.add_argument("--remote", default=os.environ.get("REMOTE", ""))
     parser.add_argument("--no-nextest", action="store_true")
     parser.add_argument("--no-perf", action="store_true")
+    parser.add_argument("--no-curvine-ci", action="store_true")
     parser.add_argument("--keep", default=os.environ.get("RUNS_KEEP", "3"),
                         help="night dirs to keep under RUNS_ROOT (default 3)")
     args = parser.parse_args(argv)
@@ -228,6 +242,8 @@ def main(argv=None):
         env = plan_env(repo, args.image, args.suites,
                        not args.no_nextest and nightly_plan.enabled(os.environ, "RUN_NEXTEST"),
                        not args.no_perf and nightly_plan.enabled(os.environ, "RUN_PERF"),
+                       not args.no_curvine_ci and nightly_plan.enabled(
+                           os.environ, "RUN_CURVINE_CI"),
                        args.concurrency)
         registry = registry_mod.load_registry(ROOT)
         data = nightly_plan.build(env, registry)

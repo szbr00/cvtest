@@ -353,8 +353,8 @@
     },
     "caseName": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$",
-      "description": "Same shape as the renderer's case-name whitelist, so a value that passes here is publishable without further escaping."
+      "pattern": "^(?!/)[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$",
+      "description": "Same shape as the renderer's case-name whitelist (a relative group/number such as generic/035 is allowed, an absolute path is not), so a value that passes here is publishable without further escaping."
     },
     "groupId": {
       "type": "string",

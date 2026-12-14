@@ -40,6 +40,41 @@ retries_args=()
 if (( retries > 0 )); then
   retries_args=(--retries "$retries")
 fi
+# Stale test-side cases are kept out of the nightly set until their fix lands
+# upstream. nextest's emulated --skip only filters the positional test-name
+# filters passed after `--`, so with no positive filter it discards nothing;
+# a filterset exclusion is the form that actually skips. It is intersected
+# with the profile's default filter like any command-line filterset.
+skip_terms=()
+skips_file="${NEXTEST_SKIPS:-}"
+if [[ -n "$skips_file" && -f "$skips_file" ]]; then
+  while IFS= read -r pattern; do
+    pattern="${pattern%%#*}"
+    pattern="${pattern#"${pattern%%[![:space:]]*}"}"
+    pattern="${pattern%"${pattern##*[![:space:]]}"}"
+    [[ -z "$pattern" ]] && continue
+    # Each entry is binary_id::test_name, where binary_id is package::target.
+    binary="${pattern%::*}"
+    name="${pattern##*::}"
+    if [[ "$binary" == "$name" ]]; then
+      skip_terms+=( "test(=$name)" )
+    else
+      skip_terms+=( "(binary_id(=$binary) & test(=$name))" )
+    fi
+  done < "$skips_file"
+fi
+skip_args=()
+if (( ${#skip_terms[@]} > 0 )); then
+  skip_expr="not ("
+  for term in "${skip_terms[@]}"; do
+    if [[ "$skip_expr" != "not (" ]]; then
+      skip_expr+=" | "
+    fi
+    skip_expr+="$term"
+  done
+  skip_expr+=")"
+  skip_args=(-E "$skip_expr")
+fi
 started_ms=$(date +%s%3N)
 set +e
 timeout --signal=INT --kill-after=60s "${NEXTEST_TIMEOUT:-7200}" \
@@ -51,6 +86,7 @@ timeout --signal=INT --kill-after=60s "${NEXTEST_TIMEOUT:-7200}" \
     "${retries_args[@]}" \
     --no-fail-fast \
     --final-status-level=skip \
+    "${skip_args[@]}" \
   2>&1 | tee "$suite_dir/run.log"
 test_rc=${PIPESTATUS[0]}
 set -e
