@@ -147,6 +147,23 @@ class CommandTest(unittest.TestCase):
         self.assertIn("no run.json", str(raised.exception))
 
 
+class PruneTest(unittest.TestCase):
+    def test_keeps_newest_and_shared_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("20261201T000000Z", "20261202T000000Z",
+                         "20261203T000000Z"):
+                (root / name).mkdir()
+            (root / "build-cache").mkdir()
+            (root / "manual").mkdir()
+            (root / "notes.txt").write_text("x\n")
+            removed = nightly.prune_runs(root, 2)
+            self.assertEqual(removed, ["20261201T000000Z"])
+            self.assertEqual(sorted(p.name for p in root.iterdir()), [
+                "20261202T000000Z", "20261203T000000Z", "build-cache",
+                "manual", "notes.txt"])
+
+
 class MainTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -222,6 +239,32 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(cache.is_symlink())
         self.assertTrue((cache / "keep").exists())
+
+    def test_old_runs_are_pruned_under_runs_root(self):
+        for stamp in ("20261201T000000Z", "20261202T000000Z",
+                      "20261203T000000Z", "20261204T000000Z"):
+            (self.runs / stamp).mkdir()
+        lane = SimpleNamespace(returncode=0)
+        argv = ["--repo", str(self.repo), "--image", IMAGE,
+                "--no-nextest", "--no-perf"]
+        with mock.patch.dict(os.environ, {"RUNS_ROOT": str(self.runs)}), \
+             mock.patch.object(nightly.subprocess, "run",
+                               side_effect=self.fake_run(lane)), \
+             mock.patch.object(nightly, "run_report",
+                               return_value=(self.runs / "public-report.md",
+                                             self.runs / "public-report.json")):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                code = nightly.main(argv)
+        self.assertEqual(code, 0, err.getvalue())
+        kept = sorted(p.name for p in self.runs.iterdir()
+                      if nightly.RUN_DIR_RE.fullmatch(p.name))
+        self.assertEqual(len(kept), 3)
+        self.assertIn("20261203T000000Z", kept)
+        self.assertIn("20261204T000000Z", kept)
+        self.assertNotIn("20261201T000000Z", kept)
+        self.assertIn("pruned 2 old run(s)", err.getvalue())
 
     def test_lane_failure_is_returned_and_report_kept(self):
         lane = SimpleNamespace(returncode=1)

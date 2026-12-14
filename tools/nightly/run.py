@@ -17,6 +17,8 @@ Environment (also accepted as flags):
     RUN_PERF      0/1, default 1
     CONCURRENCY    container concurrency, default 1
     RUNS_ROOT      parent dir for the night, default /data/cvtest-nightly-runs
+    RUNS_KEEP      timestamped night dirs to keep under RUNS_ROOT, default 3;
+                   only applies when the run dir is derived from RUNS_ROOT
 
 Usage:
     REPO_DIR=/data/curvine-nightly FETCH=1 IMAGE=<digest> \
@@ -27,6 +29,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -42,6 +45,9 @@ from orchestrator import plan as lane_plan
 
 class NightlyError(Exception):
     pass
+
+
+RUN_DIR_RE = re.compile(r"\d{8}T\d{6}Z")
 
 
 def git(repo, *args):
@@ -125,6 +131,44 @@ def link_build_cache(root):
         raise NightlyError("cannot link the build cache: %s" % exc)
 
 
+def remove_tree(path, runs_root):
+    """Remove one night dir; container-written files are root-owned.
+
+    Runs from the user timer cannot unlink root-owned job evidence, so a
+    permitted-but-partial rmtree falls back to a throwaway root container.
+    """
+    try:
+        shutil.rmtree(path)
+        return
+    except PermissionError:
+        pass
+    except OSError as exc:
+        raise NightlyError("cannot remove %s: %s" % (path, exc))
+    image = os.environ.get("CVTEST_RM_IMAGE", "curvine/curvine-tests:rocky9")
+    proc = subprocess.run(["docker", "run", "--rm", "-v",
+                           "%s:/runs" % runs_root, "--entrypoint", "rm",
+                           image, "-rf", "/runs/%s" % path.name],
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise NightlyError("cannot remove %s: %s"
+                           % (path, (proc.stderr or proc.stdout).strip()))
+
+
+def prune_runs(runs_root, keep):
+    """Delete timestamped night dirs beyond the newest keep, oldest first."""
+    try:
+        dirs = sorted((p for p in Path(runs_root).iterdir()
+                       if p.is_dir() and RUN_DIR_RE.fullmatch(p.name)),
+                      key=lambda p: p.name, reverse=True)
+    except OSError as exc:
+        raise NightlyError("cannot list %s: %s" % (runs_root, exc))
+    removed = []
+    for old in dirs[keep:]:
+        remove_tree(old, runs_root)
+        removed.append(old.name)
+    return removed
+
+
 def lane_command(plan_path, runs):
     return [str(ROOT / "cvtest"), "lane", "run",
             "--plan", str(plan_path), "--runs", str(runs)]
@@ -166,6 +210,8 @@ def main(argv=None):
     parser.add_argument("--remote", default=os.environ.get("REMOTE", ""))
     parser.add_argument("--no-nextest", action="store_true")
     parser.add_argument("--no-perf", action="store_true")
+    parser.add_argument("--keep", default=os.environ.get("RUNS_KEEP", "3"),
+                        help="night dirs to keep under RUNS_ROOT (default 3)")
     args = parser.parse_args(argv)
 
     repo = os.path.abspath(args.repo or ".")
@@ -194,6 +240,22 @@ def main(argv=None):
     root = Path(args.runs) if args.runs else Path(
         os.environ.get("RUNS_ROOT", "/data/cvtest-nightly-runs")) / stamp
     root.mkdir(parents=True, exist_ok=True)
+    if not args.runs:
+        try:
+            keep = int(args.keep)
+            if keep < 1:
+                raise ValueError
+        except ValueError:
+            print("nightly: invalid RUNS_KEEP: %r" % args.keep, file=sys.stderr)
+            return 2
+        try:
+            removed = prune_runs(root.parent, keep)
+        except NightlyError as exc:
+            print("nightly: prune: %s" % exc, file=sys.stderr)
+        else:
+            if removed:
+                print("[nightly] pruned %d old run(s): %s"
+                      % (len(removed), " ".join(removed)), file=sys.stderr)
     try:
         link_build_cache(root)
     except NightlyError as exc:
