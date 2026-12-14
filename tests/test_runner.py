@@ -670,6 +670,8 @@ class LtpEvidenceTest(unittest.TestCase):
                 "test_cases": [
                     {"name": "generic/001", "status": "PASSED"},
                     {"name": "generic/035", "status": "FAILED"},
+                    {"name": "generic/089", "status": "FAILED"},
+                    {"name": "generic/795", "status": "FAILED"},
                     {"name": "/abs/name", "status": "FAILED"},
                 ],
                 "known_failures": {
@@ -677,10 +679,38 @@ class LtpEvidenceTest(unittest.TestCase):
                     "stale_entries": ["generic/363"],
                 },
             }, handle)
+        with open(os.path.join(self.tmp, "run.log"), "w", encoding="utf-8") as handle:
+            handle.write(
+                "generic/035        - output mismatch (see /runs/x/035.out.bad)\n"
+                "    --- /opt/xfstests/tests/generic/035.out\t2026-12-11 14:37:38\n"
+                "    +++ /runs/x/035.out.bad\t2026-12-13 19:30:35\n"
+                "    @@ -1,3 +1,4 @@\n"
+                "     QA output created by 035\n"
+                "    +nlink is 1, should be 0\n"
+                "generic/089        - output mismatch (see /runs/x/089.out.bad)\n"
+                "    --- /opt/xfstests/tests/generic/089.out\n"
+                "    +++ /runs/x/089.out.bad\n"
+                "    -completed 50 iterations\n"
+                "    +can't lock lock file t_mtab~: No such file or directory\n"
+                "generic/795        - output mismatch (see /runs/x/795.out.bad)\n"
+                "    --- /opt/xfstests/tests/generic/795.out\n"
+                "    +++ /runs/x/795.out.bad\n"
+                "    +SCRATCH_MNT/orig1 SCRATCH_MNT/fsv1 differ: char 5177345, line 20560\n"
+                "generic/097         0s\n"
+            )
         failed_cases, classification = runner._xfstests_evidence(
             path, "xfstests:generic")
-        self.assertEqual([case["case"] for case in failed_cases], ["generic/035"])
+        self.assertEqual([case["case"] for case in failed_cases],
+                         ["generic/035", "generic/089", "generic/795"])
         self.assertEqual(failed_cases[0]["group"], "g-xfstests-generic")
+        self.assertEqual(failed_cases[0]["error"], "nlink is 1, should be 0")
+        # The added line wins over the removed golden line.
+        self.assertEqual(
+            failed_cases[1]["error"],
+            "can t lock lock file t_mtab : No such file or directory")
+        # The diff line is only hex-shaped offsets, so the sanitizer drops it
+        # and the record keeps the safe generic signature.
+        self.assertEqual(failed_cases[2]["error"], "output mismatch")
         self.assertEqual(classification, {"known": 1, "new": 0, "stale": 1})
 
     def test_attribution_groups_every_case(self):

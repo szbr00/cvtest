@@ -294,12 +294,51 @@ def _ltp_evidence(json_path, suite, failed_count):
     return counts, failed_cases
 
 
+# xfstests prints a failed case as "<group>/<NNN> - output mismatch (see
+# <path>)" followed by an indented diff. The added line states the behavior
+# that diverged, so it is preferred over the removed golden line; key_error
+# strips the paths and timestamps the diff header would otherwise leak.
+XFSTESTS_MISMATCH_RE = re.compile(r"^(\S+)\s+-\s+output mismatch\b")
+XFSTESTS_DIFF_RE = re.compile(r"^\s+([+-])(?![+-]{2})\s*(\S.*)$")
+XFSTESTS_LOG_LIMIT = 1024 * 1024
+
+
+def _xfstests_case_errors(json_path):
+    """Return {case: short error} from the suite log's mismatch blocks."""
+    log_path = os.path.join(os.path.dirname(os.path.abspath(json_path)), "run.log")
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
+            lines = handle.readlines(XFSTESTS_LOG_LIMIT)
+    except OSError:
+        return {}
+    first = {}
+    current = None
+    for line in lines:
+        match = XFSTESTS_MISMATCH_RE.match(line)
+        if match:
+            current = match.group(1)
+            first.setdefault(current, {"+": "", "-": ""})
+            continue
+        if current is None:
+            continue
+        if not line[:1].isspace():
+            current = None
+            continue
+        match = XFSTESTS_DIFF_RE.match(line)
+        if match and not first[current][match.group(1)]:
+            text = evidence.key_error(match.group(2))
+            if text:
+                first[current][match.group(1)] = text
+    return {name: pair["+"] or pair["-"] for name, pair in first.items()}
+
+
 def _xfstests_evidence(json_path, suite):
     """Return failed-case records and in-result classification for xfstests.
 
     xfstests writes every case status into result.json and keeps the
     known/new split inside the same file instead of a sibling baseline file.
-    Without these records the public report can only count the failures.
+    Without these records the public report can only count the failures. The
+    per-case error comes from the suite log, since result.json has no text.
     """
     try:
         with open(json_path, "r", encoding="utf-8") as handle:
@@ -309,6 +348,7 @@ def _xfstests_evidence(json_path, suite):
     if not isinstance(payload, dict):
         return [], None
 
+    errors = _xfstests_case_errors(json_path)
     group = "g-" + suite.replace(":", "-")
     failed_cases = []
     for case in payload.get("test_cases") or []:
@@ -323,6 +363,7 @@ def _xfstests_evidence(json_path, suite):
             "case": name,
             "suite": suite,
             "status": "FAIL",
+            "error": errors.get(name) or ("output mismatch" if name in errors else ""),
             "group": group,
         })
 
