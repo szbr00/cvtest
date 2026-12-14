@@ -71,6 +71,33 @@ python3 tools/publish_public_report.py \
 - Credentials for dispatch are configured outside this repo. Never put tokens in
   the report, meta, commit messages or chat.
 
+## Attribution (agent mode)
+
+The renderer projects `analysis.json` verbatim, so the analysis quality is the
+report quality. Build the groups from per-case evidence, never from the suite
+name:
+
+- Read the suite's own baseline before writing a group: LTP
+  `suites/ltp/known-failures/<suite>.txt`, xfstests
+  `suites/xfstests/known-failures.txt`, nextest `config/known-failures.txt`
+  and `config/nextest-skips.txt`.
+- One group per root cause. Cases with different signatures stay in different
+  groups even when they share a suite; never merge them just to make the
+  attribution count complete.
+- `class` and `layer` follow the baseline's own wording. Entries the baseline
+  calls product-visible differences are `pre_existing_failure` with
+  `layer: product`, never `environment` or `harness`.
+- `hypothesis` and `recommendation` are at most 80 ASCII characters, so depth
+  comes from splitting groups, not longer prose.
+- After injecting, confirm every failed record got a group before rendering.
+
+```bash
+python3 lanes/attribute_failures.py <night>/jobs --groups-file analysis.json
+python3 tools/aggregate_runs.py <night>/jobs --out <night>/aggregate.json
+python3 tools/render_public_report.py --aggregate <night>/aggregate.json \
+  --out <night>/public-report.md --meta <night>/public-report.json
+```
+
 ## Hard-stop content policy
 
 If any of these appear in the rendered output, do not publish:

@@ -210,6 +210,10 @@ python3 lanes/attribute_failures.py runs --groups-file analysis.json
 `### Failure analysis`, `### Failed case summary` and issue columns render. One
 file can cover a whole night: groups whose cases are absent from a given run are
 filtered out per run, and cases no group claims keep the lane's own group.
+Groups follow root cause, not suite: read the suite's `known-failures` notes
+first and split cases whose signatures differ. The notes also decide the layer —
+an entry they call a product-visible difference is `layer: product`, never
+`environment` or `harness`.
 Re-render after injecting (`tools/aggregate_runs.py`,
 `tools/render_public_report.py`) and publish through the same sanitized
 dispatch — that is the loop the nightly agent automation runs. The automation

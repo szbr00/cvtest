@@ -91,6 +91,8 @@ Rules:
 - Group by root cause, not by suite. Cases in the known baseline are
   pre_existing_failure; a failure absent from the baseline is product_failure
   unless the evidence points at harness, config or environment.
+- Let the suite's baseline notes decide the layer: an entry the notes call a
+  product-visible difference is layer product, never environment or harness.
 - confidence is high only when the log line states the cause directly.
 - Never invent cases, paths, hosts, URLs or issue ids. Every input case must
   belong to exactly one group.
