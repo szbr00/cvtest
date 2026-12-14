@@ -129,6 +129,8 @@ def cmd_run(args):
             cvtest_bin=args.cvtest_bin,
             runs_dir=args.runs_dir,
             keep_cluster=args.keep_cluster,
+            run_id=args.run_id,
+            suite_deadline=args.suite_deadline,
         )
     except ManifestError as exc:
         for error in exc.errors:
@@ -199,7 +201,10 @@ def build_parser():
     run.add_argument("--suite", required=True)
     run.add_argument("--cvtest-bin", default="cvtest")
     run.add_argument("--runs-dir")
+    run.add_argument("--run-id", help="use this run directory name instead of a new timestamp")
     run.add_argument("--keep-cluster", action="store_true")
+    run.add_argument("--suite-deadline", type=int, default=0,
+                     help="epoch seconds after which runltp is stopped (0 = none)")
     run.set_defaults(func=cmd_run)
 
     failed = sub.add_parser(

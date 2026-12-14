@@ -2,26 +2,36 @@
 
 Testing flow for Curvine, including CVbench, LTP, Xfstest and other customized cases.
 
-## Status (2026-09-09)
+## Status (2026-12-09)
 
 The LTP fast gate uses a focused POSIX/filesystem-semantics suite instead of
 upstream LTP's generic `smoketest` or the stress-oriented `fs-cv-smoke`.
 Additional CI lanes will be added only after their contents and trigger policy
 have been validated.
-xfstests and CVbench are planned (see "Roadmap").
+
+The container lane (phase 1) is delivered, and the phase 2 work (tool modules,
+parallel containers, xfstests/CVbench/chaos, agent-led runs) is in progress.
+The cloud migration is deferred until the other chains work locally.
 
 ## Layout
 
 ```
 cvtest                     # CLI entrypoint (python3, stdlib only)
-cvdeploy/                  # P1 deploy lifecycle (manifest/cluster v1, run.json v2)
-schemas/                   # contract schemas: manifest/cluster v1, run v2
-docs/                      # deploy contract (D1) and compatibility matrix (D2)
+orchestrator/              # phase 2 plan/validate/schedule/aggregate (M0)
+modules/<tool>/module.json # phase 2 tool registry: ltp, nextest, perf, xfstests, curvine-ci
+cvdeploy/                  # P1 deploy lifecycle (manifest/cluster v1, run.json v3)
+schemas/                   # contract schemas: manifest/cluster v1, run v3
+docs/                      # contracts, container lane, phase 1 status, phase 2 plan
 manifests/                 # P1 lane manifest (D3) + example deploy manifest
-lanes/lane-b.sh            # deploy -> suite -> teardown wrapper
-lanes/lane-b-stop.sh       # best-effort down, wired as the unit's ExecStopPost
-systemd/                   # Lane B root oneshot unit and daily timer
-config/lane-b.env.example  # environment template for the root unit
+lanes/main_lane.py         # container lane, host half (checkout, docker, evidence)
+lanes/main_lane_container.sh # container half (build, deploy, nextest, teardown)
+lanes/lane_common.py       # shared run.json lookup and exit-code mapping
+lanes/nextest_merge.py     # nextest classification merged into run.json
+lanes/curvine_ci_container.sh # fmt/clippy gates: one suite entry per gate
+lanes/curvine_ci_merge.py  # gate results merged into run.json
+legacy/                    # archived Lane B (runner, systemd unit/timer, env template)
+config/known-failures.txt  # nextest known-failure baseline for the container lane
+.github/workflows/container-nightly.yml # scheduled/dispatched container lane
 tests/                     # stdlib unittest suite (tests/run.sh)
 suites/<tool>/             # curated suite definitions, one directory per tool
   ltp/runtest/             #   LTP command files (installed into $LTP/runtest)
@@ -30,6 +40,11 @@ suites/<tool>/             # curated suite definitions, one directory per tool
   cvbench/                 #   (planned) scenario manifests
 tools/<tool>/              # pinned installers / wrappers (e.g. tools/ltp/install-ltp.sh)
 tools/smoke-stub.sh        # no-LTP deploy smoke with a stub cvtest suite
+tools/known_failures.py    # known-failure classifier for nextest summaries
+tools/render_run_summary.py # run.json -> Markdown for GITHUB_STEP_SUMMARY
+tools/render_public_report.py # run.json -> sanitized public Markdown
+tools/publish_public_report.py # dispatch the public report to test-reports
+tools/ensure-loose-tag-refs.sh # restore packed tag refs before a build
 suites/ci-*.txt            # lane manifests: one `tool:suite` per line
 ```
 
@@ -159,16 +174,18 @@ Exit code: 0 = all tests passed AND runltp rc 0; 1 = failures; 2 = usage/env err
 `cvdeploy/` owns the lifecycle around a suite run: artifact verify, config
 patch, cluster start, four-layer readiness, teardown and `run.json`
 aggregation. The deploy manifest and `cluster.json` are frozen at
-`schema_version` 1; `run.json` is written as `schema_version` 2 (v1 is still
-readable). See [deploy-contract](docs/deploy-contract.md) (D1),
+`schema_version` 1; `run.json` is written as `schema_version` 3 (v1/v2 are
+still readable). See [deploy-contract](docs/deploy-contract.md) (D1),
 [compatibility](docs/compatibility.md) (D2) and the schemas under `schemas/`.
 
 Artifact sources: `release_url` (release lane), `file` (local/developer
 acceptance) and `build_dir` (nightly main lane). `build_dir` consumes an
 existing `build/dist` in place, requires the top-level `build` provenance block
-(40-hex commit, digest-pinned image, `dirty=false`) and records a `build` block
-in `run.json`; a failed build is written by `cvdeploy record-build-failure` as
-`status=build_failed` with exit code 1.
+(40-hex commit, digest-pinned or local `sha256:` image, `dirty=false`) and
+records a `build` block in `run.json`; a failed build is written by
+`cvdeploy record-build-failure` as `status=build_failed` with exit code 1.
+Schema v3 adds `status=known_failures` (exit 0), `failure_attribution.phase=tests`,
+`build.image_kind`, per-suite `classification` and the private `lane` block.
 
 Requirements: root (FUSE mount and LTP permission cases), fuse3 with
 `/dev/fuse`, LTP installed via `tools/ltp/install-ltp.sh`, and a filled-in
@@ -187,18 +204,34 @@ cp manifests/deploy-local.example.json manifests/deploy-local.json
 sudo PYTHONPATH=$PWD python3 -m cvdeploy doctor --manifest manifests/deploy-local.json
 
 # deploy -> ltp:posix-cv-smoke -> teardown -> runs/<run_id>/run.json
-sudo ./lanes/lane-b.sh
+sudo ./legacy/lane-b.sh
 ```
 
-Exit codes: `0` all passed, `1` deploy/suite/build operation failure
-(including `build_failed`), `2` usage or environment (invalid manifest, failed
-preflight). Failure type is read from `run.json.status` and
-`failure_attribution`; a missing `run.json` means the harness itself died.
-The scheduled path uses the root oneshot unit and daily timer in
-`systemd/curvine-lane-b.*` with
-`config/lane-b.env.example` as the environment template. The unit's
-`ExecStopPost` runs `lanes/lane-b-stop.sh`, so a timeout kill or cancellation
-still releases the state lock and stops leftover processes/mounts.
+Exit codes: `0` all passed (including `known_failures`), `1` deploy/suite/build
+operation failure (including `build_failed` and source-test failures), `2` usage
+or environment (invalid manifest, failed preflight). Failure type is read from
+`run.json.status` and `failure_attribution`; a missing `run.json` means the
+harness itself died. Lane B is archived under `legacy/` (root oneshot unit and
+daily timer in `legacy/systemd/`, template `legacy/lane-b.env.example`); the
+delivery path is the container lane below.
+
+## Container lane (GitHub Actions)
+
+The nightly target is a single privileged container that runs `cargo nextest`,
+a scoped build of `core`+`fuse`, a `build_dir` FUSE deploy with one cvtest
+suite, and teardown, then writes one `run.json`. The GitHub workflow
+(`.github/workflows/container-nightly.yml`) triggers it manually or on a daily
+schedule (delivery repo only); a Markdown report goes to `GITHUB_STEP_SUMMARY`,
+a sanitized public report is written next to the run evidence, and the whole
+`runs/` tree is uploaded as an artifact. Publishing the sanitized report to
+`CurvineIO/test-reports` is gated by `PUBLISH_TEST_REPORTS`. Locally the same
+lane runs through `python3 lanes/main_lane.py` with docker access and `/dev/fuse`.
+
+See [docs/container-lane.md](docs/container-lane.md) for inputs, the image
+digest policy, cache/disk constraints, the artifact layout and failure
+semantics, and [docs/public-report.md](docs/public-report.md) for the public
+report contract and rollout. The Lane B/timer path below remains for release
+acceptance and manual deploy debugging.
 
 ## JSON contract
 
@@ -232,9 +265,8 @@ runtime budget, and failure policy are explicit.
 
 ## Roadmap
 
-1. LTP: installer, curated suites, cvtest run entry (done 2026-08-25; obsolete `cv-fs` removed 2026-09-01)
-2. Curvine CI: wire the pull-request build to the validated `ci-fast.txt` manifest
-3. xfstests: pick runnable groups from Curvine's POSIX support matrix, add per-group command files
-4. CVbench / fio performance lane on the same runner contract
-5. kirk migration for LTP >= 20260529 (runltp removed upstream)
-6. Deploy lane: `cvdeploy` lifecycle + `ltp:posix-cv-smoke` with `run.json` v2 (P1, accepted 2026-12-04; v2 adds `build` provenance and `build_failed`, 2026-12-07)
+Phase 1 (container lane, `cvdeploy`, `run.json` v3) is delivered and phase 2
+is in progress. Remaining standalone items:
+
+1. Curvine CI: wire the pull-request build to the validated `ci-fast.txt` manifest
+2. kirk migration for LTP >= 20260529 (runltp removed upstream)

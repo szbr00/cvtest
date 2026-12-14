@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -51,9 +53,17 @@ class SuiteStatsTest(unittest.TestCase):
         _, rate = runner._suite_stats(path)
         self.assertAlmostEqual(rate, 0.9)
         path = self._write({"counts": {"total": 2, "passed": 2, "failed": 0, "skipped": 0},
-                            "success_rate": 1.5})
+                            "success_rate": 150.0})
         _, rate = runner._suite_stats(path)
         self.assertEqual(rate, 1.0)
+
+    def test_percentage_rate_is_normalized(self):
+        path = self._write({"counts": {"total": 162, "passed": 104,
+                                       "failed": 8, "skipped": 50},
+                            "success_rate": 64.2})
+        counts, rate = runner._suite_stats(path)
+        self.assertEqual(counts["passed"], 104)
+        self.assertAlmostEqual(rate, 0.642)
 
     def test_cvtest_flat_counts(self):
         path = self._write({
@@ -90,10 +100,23 @@ class BuildProvenanceTest(unittest.TestCase):
             {
                 "commit": "dec55ca3" + "0" * 32,
                 "image": "img@sha256:" + "b" * 64,
+                "image_kind": "digest",
                 "toolchain": "rustc test",
                 "package_version": "main-dec55ca3",
             },
         )
+
+    def test_local_image_id_is_marked_local(self):
+        data = {
+            "artifact": {"version": "main-dec55ca3"},
+            "build": {
+                "commit": "dec55ca3" + "0" * 32,
+                "image": "sha256:" + "c" * 64,
+                "toolchain": "rustc test",
+                "dirty": False,
+            },
+        }
+        self.assertEqual(runner._build_provenance(data)["image_kind"], "local")
 
     def test_release_manifest_has_no_provenance(self):
         self.assertIsNone(runner._build_provenance({"artifact": {"version": "0.6.1-alpha"}}))
@@ -108,6 +131,9 @@ class ExitCodeTest(unittest.TestCase):
 
     def test_passed(self):
         self.assertEqual(runner.exit_code(self._result("passed")), 0)
+
+    def test_known_failures_are_green(self):
+        self.assertEqual(runner.exit_code(self._result("known_failures")), 0)
 
     def test_preflight_is_environment_error(self):
         self.assertEqual(
@@ -171,7 +197,7 @@ class RecordBuildFailureTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_writes_schema_v2_build_failed_evidence(self):
+    def test_writes_schema_v3_build_failed_evidence(self):
         build_log = os.path.join(self.tmp, "build.log")
         with open(build_log, "w", encoding="utf-8") as handle:
             handle.write("error: linker failed\n")
@@ -192,7 +218,7 @@ class RecordBuildFailureTest(unittest.TestCase):
         )
 
         self.assertEqual(code, 1)
-        self.assertEqual(result["schema_version"], 2)
+        self.assertEqual(result["schema_version"], 3)
         self.assertEqual(result["status"], "build_failed")
         self.assertEqual(result["deploy"], [])
         self.assertEqual(result["suites"], [])
@@ -204,6 +230,7 @@ class RecordBuildFailureTest(unittest.TestCase):
         self.assertEqual(result["cleanup"]["mounts_left"], 0)
         self.assertEqual(result["build"]["exit_code"], 101)
         self.assertEqual(result["build"]["package_version"], "main-dec55ca3")
+        self.assertEqual(result["build"]["image_kind"], "digest")
         self.assertIn(os.path.join("logs", "build.log"), result["artifacts"])
         self.assertIn("build-version", result["artifacts"])
         on_disk = os.path.join(run_dir, "run.json")
@@ -212,6 +239,16 @@ class RecordBuildFailureTest(unittest.TestCase):
             self.assertEqual(json.load(handle)["status"], "build_failed")
         self.assertTrue(os.path.isfile(os.path.join(run_dir, "logs", "build.log")))
         self.assertTrue(os.path.isfile(os.path.join(run_dir, "build-version")))
+
+    def test_local_image_id_is_marked_local(self):
+        data = json.load(open(self.manifest_path, encoding="utf-8"))
+        data["build"]["image"] = "sha256:" + "c" * 64
+        with open(self.manifest_path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        _code, result, _run_dir = runner.record_build_failure(
+            self.manifest_path, self.run_dir
+        )
+        self.assertEqual(result["build"]["image_kind"], "local")
 
     def test_rejects_non_build_manifest(self):
         data = json.load(open(self.manifest_path, encoding="utf-8"))
@@ -334,11 +371,14 @@ class RunnerFlowTest(unittest.TestCase):
             "verified_at": "2026-12-04T00:00:00Z",
         }
 
-    def _stub(self, code):
+    def _stub(self, code, result=None):
         path = os.path.join(self.tmp, "stub-cvtest")
         script = (
             "#!/bin/sh\n"
             'printf "invocation:%%s\\n" "$*" >> "$STUB_ARGV"\n'
+            "json=\nprev=\n"
+            'for arg in "$@"; do [ "$prev" = "--json" ] && json=$arg; prev=$arg; done\n'
+            'if [ -n "$json" ] && [ -n "${STUB_RESULT:-}" ]; then cp "$STUB_RESULT" "$json"; fi\n'
             "exit %d\n" % code
         )
         with open(path, "w", encoding="utf-8") as handle:
@@ -346,7 +386,8 @@ class RunnerFlowTest(unittest.TestCase):
         os.chmod(path, 0o755)
         return path
 
-    def _run(self, code, up_error=None, down_error=None, keep_cluster=False, cleanup=None):
+    def _run(self, code, up_error=None, down_error=None, keep_cluster=False, cleanup=None,
+             run_id=None, suite_deadline=0, result=None):
         data = self._manifest()
         ports = {
             "master_rpc": 18995,
@@ -355,13 +396,19 @@ class RunnerFlowTest(unittest.TestCase):
             "master_web": 19001,
             "worker_web": 19002,
         }
-        stub = self._stub(code)
+        stub = self._stub(code, result)
         service_logs = data["dirs"]["logs"]
         os.makedirs(service_logs, exist_ok=True)
         with open(os.path.join(service_logs, "master.out"), "w", encoding="utf-8") as handle:
             handle.write("service log\n")
         from contextlib import ExitStack
 
+        env = {"STUB_ARGV": self.argv_log}
+        if result is not None:
+            result_path = os.path.join(self.tmp, "stub-result.json")
+            with open(result_path, "w", encoding="utf-8") as handle:
+                json.dump(result, handle)
+            env["STUB_RESULT"] = result_path
         with ExitStack() as stack:
             stack.enter_context(
                 mock.patch.object(runner.manifest_mod, "load", return_value=(data, ports))
@@ -382,13 +429,15 @@ class RunnerFlowTest(unittest.TestCase):
                         runner.lifecycle, "down", return_value=cleanup or self._cleanup()
                     )
                 )
-            stack.enter_context(mock.patch.dict(os.environ, {"STUB_ARGV": self.argv_log}))
+            stack.enter_context(mock.patch.dict(os.environ, env))
             result = runner.run(
                 "manifest.json",
                 "ltp:posix-cv-smoke",
                 cvtest_bin=stub,
                 runs_dir=self.runs,
                 keep_cluster=keep_cluster,
+                run_id=run_id,
+                suite_deadline=suite_deadline,
             )
         return result, data
 
@@ -397,7 +446,7 @@ class RunnerFlowTest(unittest.TestCase):
             0, up_error=lifecycle.DeployFailure("readiness", "startup_timeout", "boom")
         )
         self.assertEqual(code, 1)
-        self.assertEqual(result["schema_version"], 2)
+        self.assertEqual(result["schema_version"], 3)
         self.assertEqual(result["status"], "deploy_failed")
         self.assertEqual(
             result["failure_attribution"],
@@ -435,6 +484,124 @@ class RunnerFlowTest(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["failure_attribution"]["reason"], "suite_failed")
 
+    def _ltp_payload(self, tags):
+        log = os.path.join(self.tmp, "runltp.log")
+        with open(log, "w", encoding="utf-8") as handle:
+            handle.write("startup='now'\n")
+            for tag in tags:
+                handle.write("tag=%s stat=1 core=no\n" % tag)
+        return {"tool": "ltp", "suite": "ltp:posix-cv-smoke", "return_code": 1,
+                "log_file": log, "passed_count": 0, "failed_count": len(tags),
+                "skipped_count": 0, "total_count": len(tags), "success_rate": 0.0,
+                "test_cases": [{"name": tag, "status": "FAILED"} for tag in tags]}
+
+    def _baseline(self, tags):
+        root = os.path.join(self.tmp, "cvtest-root")
+        known = os.path.join(root, "suites", "ltp", "known-failures")
+        os.makedirs(known, exist_ok=True)
+        os.makedirs(os.path.join(root, "suites", "ltp", "exclusions"),
+                    exist_ok=True)
+        with open(os.path.join(known, "posix-cv-smoke.txt"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("# accepted\n" + "\n".join(tags) + "\n")
+        return mock.patch.object(runner, "CVTEST_ROOT", root)
+
+    def test_known_only_ltp_failures_are_green(self):
+        payload = self._ltp_payload(["chmod01", "open01"])
+        with self._baseline(["chmod01", "open01"]):
+            (code, result, run_dir), _ = self._run(1, result=payload)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "known_failures")
+        self.assertIsNone(result["failure_attribution"])
+        suite = result["suites"][0]
+        self.assertEqual(suite["status"], "passed")
+        self.assertEqual(suite["classification"],
+                         {"known": 2, "new": 0, "stale": 0})
+        self.assertEqual(suite["counts"]["failed"], 2)
+        self.assertEqual(suite["counts"]["real_failed"], 0)
+        self.assertEqual(result["failure_groups"][0]["class"],
+                         "pre_existing_failure")
+        sibling = os.path.join(run_dir, "suites", "ltp_posix-cv-smoke",
+                               "known_failures.json")
+        self.assertTrue(os.path.isfile(sibling))
+        with open(sibling, "r", encoding="utf-8") as handle:
+            written = json.load(handle)
+        self.assertEqual(written["known_cases"], ["chmod01", "open01"])
+        self.assertEqual(written["new_cases"], [])
+        self.assertIn("suites/ltp_posix-cv-smoke/known_failures.json",
+                      result["artifacts"])
+
+    def test_new_ltp_failure_keeps_the_lane_red(self):
+        payload = self._ltp_payload(["chmod01", "open01"])
+        with self._baseline(["chmod01"]):
+            (code, result, _), _ = self._run(1, result=payload)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        suite = result["suites"][0]
+        self.assertEqual(suite["status"], "failed")
+        self.assertEqual(suite["classification"],
+                         {"known": 1, "new": 1, "stale": 0})
+        self.assertEqual(suite["counts"]["real_failed"], 1)
+        self.assertEqual(result["failure_groups"][0]["class"], "unknown_failure")
+
+    def test_timed_out_suite_is_not_downgraded_by_the_baseline(self):
+        payload = self._ltp_payload(["chmod01"])
+        payload["timed_out"] = True
+        with self._baseline(["chmod01"]):
+            (code, result, _), _ = self._run(1, result=payload)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["failure_attribution"]["reason"], "suite_failed")
+
+    def _suite_invocation(self):
+        with open(self.argv_log, "r", encoding="utf-8") as handle:
+            lines = [line for line in handle.read().splitlines()
+                     if line.startswith("invocation:run ")]
+        self.assertEqual(len(lines), 1)
+        return lines[0]
+
+    def test_suite_deadline_is_forwarded_as_timeout(self):
+        deadline = int(time.time()) + 600
+        self._run(1, suite_deadline=deadline)
+        match = re.search(r"--timeout (\d+)", self._suite_invocation())
+        self.assertIsNotNone(match)
+        self.assertGreaterEqual(int(match.group(1)), 590)
+        self.assertLessEqual(int(match.group(1)), 600)
+
+    def test_expired_deadline_still_attempts_one_minute(self):
+        self._run(1, suite_deadline=int(time.time()) - 5000)
+        self.assertIn("--timeout 60", self._suite_invocation())
+
+    def test_no_deadline_forwards_no_timeout(self):
+        self._run(1)
+        self.assertNotIn("--timeout", self._suite_invocation())
+
+    def test_timed_out_suite_is_attributed_as_a_timeout(self):
+        payload = {"tool": "ltp", "suite": "ltp:posix-cv-smoke", "status": "timed_out",
+                   "timed_out": True, "return_code": 124, "passed_count": 3,
+                   "failed_count": 1, "skipped_count": 0, "total_count": 4,
+                   "success_rate": 75.0, "test_cases": []}
+        (code, result, _), _ = self._run(
+            1, suite_deadline=int(time.time()) + 300, result=payload
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["failure_attribution"]["phase"], "suite")
+        self.assertEqual(result["failure_attribution"]["reason"], "suite_failed")
+        self.assertRegex(result["failure_attribution"]["message"], r"timed out after \d+s")
+        self.assertEqual(result["suites"][0]["counts"]["total"], 4)
+
+    def test_host_run_id_names_the_run_directory(self):
+        (code, result, run_dir), _ = self._run(0, run_id="20261207_000000-p1-main")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["run_id"], "20261207_000000-p1-main")
+        self.assertEqual(run_dir, os.path.join(self.runs, "20261207_000000-p1-main"))
+        self.assertTrue(os.path.isfile(os.path.join(run_dir, "run.json")))
+
+    def test_invalid_run_id_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self._run(0, run_id="../escape")
+
     def test_keep_cluster_skips_teardown(self):
         (code, result, _), data = self._run(
             0, down_error=AssertionError("teardown must not run"), keep_cluster=True
@@ -452,6 +619,205 @@ class RunnerFlowTest(unittest.TestCase):
         self.assertEqual(result["failure_attribution"]["reason"], "cleanup_incomplete")
         source_log = os.path.join(data["dirs"]["logs"], "master.out")
         self.assertGreater(os.path.getsize(source_log), 0)
+
+
+class LtpEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        for name in os.listdir(self.tmp):
+            os.unlink(os.path.join(self.tmp, name))
+        os.rmdir(self.tmp)
+
+    def _result(self, log_text, cases):
+        log_path = os.path.join(self.tmp, "runltp.log")
+        with open(log_path, "w", encoding="utf-8") as handle:
+            handle.write(log_text)
+        json_path = os.path.join(self.tmp, "result.json")
+        with open(json_path, "w", encoding="utf-8") as handle:
+            json.dump({"return_code": 1, "log_file": log_path,
+                       "test_cases": cases}, handle)
+        return json_path
+
+    def test_exclusions_and_report_consistency(self):
+        cases = [{"name": "gf01", "status": "FAILED"},
+                 {"name": "chmod01", "status": "FAILED"}]
+        path = self._result(
+            "startup='now'\ntag=gf01 stat=1 core=no\ntag=chmod01 stat=1 core=no\n", cases
+        )
+        counts, failed_cases, contexts = runner._ltp_evidence(
+            path, "ltp:posix-cv-smoke", 2)
+        self.assertEqual(counts["real_failed"], 1)
+        self.assertEqual(counts["report_errors"], 0)
+        self.assertEqual(counts["source_failed"], 2)
+        self.assertEqual([case["case"] for case in failed_cases], ["chmod01", "gf01"])
+        self.assertEqual(failed_cases[0]["group"], "g-ltp-posix-cv-smoke")
+        # Without an output block the detail is the stat summary, which still
+        # sanitizes into a line ("gf01 1 no"); the candidates mirror exactly
+        # what key_error would have published.
+        self.assertEqual(sorted(contexts), ["chmod01", "gf01"])
+        self.assertEqual(contexts["gf01"]["context"], ["gf01 1 no"])
+
+    def test_log_and_result_disagreement_counts(self):
+        cases = [{"name": "gf01", "status": "FAILED"},
+                 {"name": "chmod01", "status": "FAILED"}]
+        path = self._result(
+            "startup='now'\ntag=gf01 stat=1 core=no\ntag=chmod01 stat=0 core=no\n", cases
+        )
+        counts, _, _ = runner._ltp_evidence(path, "ltp:posix-cv-smoke", 2)
+        self.assertEqual(counts["report_errors"], 1)
+        self.assertEqual(counts["source_failed"], 1)
+
+    def test_xfstests_failed_cases_come_from_result_json(self):
+        path = os.path.join(self.tmp, "result.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({
+                "test_cases": [
+                    {"name": "generic/001", "status": "PASSED"},
+                    {"name": "generic/035", "status": "FAILED"},
+                    {"name": "generic/089", "status": "FAILED"},
+                    {"name": "generic/795", "status": "FAILED"},
+                    {"name": "/abs/name", "status": "FAILED"},
+                ],
+                "known_failures": {
+                    "known_cases": ["generic/035"], "new_cases": [],
+                    "stale_entries": ["generic/363"],
+                },
+            }, handle)
+        with open(os.path.join(self.tmp, "run.log"), "w", encoding="utf-8") as handle:
+            handle.write(
+                "generic/035        - output mismatch (see /runs/x/035.out.bad)\n"
+                "    --- /opt/xfstests/tests/generic/035.out\t2026-12-11 14:37:38\n"
+                "    +++ /runs/x/035.out.bad\t2026-12-13 19:30:35\n"
+                "    @@ -1,3 +1,4 @@\n"
+                "     QA output created by 035\n"
+                "    +nlink is 1, should be 0\n"
+                "generic/089        - output mismatch (see /runs/x/089.out.bad)\n"
+                "    --- /opt/xfstests/tests/generic/089.out\n"
+                "    +++ /runs/x/089.out.bad\n"
+                "    -completed 50 iterations\n"
+                "    +can't lock lock file t_mtab~: No such file or directory\n"
+                "generic/795        - output mismatch (see /runs/x/795.out.bad)\n"
+                "    --- /opt/xfstests/tests/generic/795.out\n"
+                "    +++ /runs/x/795.out.bad\n"
+                "    +SCRATCH_MNT/orig1 SCRATCH_MNT/fsv1 differ: char 5177345, line 20560\n"
+                "generic/097         0s\n"
+            )
+        failed_cases, classification, source_failed, contexts = (
+            runner._xfstests_evidence(path, "xfstests:generic"))
+        self.assertEqual([case["case"] for case in failed_cases],
+                         ["generic/035", "generic/089", "generic/795"])
+        self.assertEqual(failed_cases[0]["group"], "g-xfstests-generic")
+        self.assertEqual(failed_cases[0]["error"], "nlink is 1, should be 0")
+        # The added line wins over the removed golden line.
+        self.assertEqual(
+            failed_cases[1]["error"],
+            "can t lock lock file t_mtab : No such file or directory")
+        # The diff line is only hex-shaped offsets, so the sanitizer drops it
+        # and the record keeps the safe generic signature.
+        self.assertEqual(failed_cases[2]["error"], "output mismatch")
+        self.assertEqual(classification, {"known": 1, "new": 0, "stale": 1})
+        # The log's distinct mismatch blocks are the log-side count the report
+        # reconciles against result.json (which also lists /abs/name).
+        self.assertEqual(source_failed, 3)
+        # Candidates keep the lines that lost the first-pick rule, and the
+        # added line leads the list. A block whose only line is unpublishable
+        # (hex-shaped offsets) contributes no candidates at all.
+        self.assertEqual(sorted(contexts), ["generic/035", "generic/089"])
+        self.assertEqual(contexts["generic/035"]["context"][0],
+                         "nlink is 1, should be 0")
+        self.assertIn("completed 50 iterations",
+                      contexts["generic/089"]["context"])
+
+    def test_xfstests_without_a_log_has_no_source_count(self):
+        suite_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, suite_dir, True)
+        path = os.path.join(suite_dir, "result.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"test_cases": [{"name": "generic/001", "status": "FAILED"}]},
+                      handle)
+        failed_cases, classification, source_failed, contexts = (
+            runner._xfstests_evidence(path, "xfstests:generic"))
+        self.assertEqual([case["case"] for case in failed_cases], ["generic/001"])
+        self.assertIsNone(classification)
+        self.assertIsNone(source_failed)
+        self.assertEqual(contexts, {})
+
+    def test_error_candidates_are_written_beside_the_suite(self):
+        rel = runner._write_error_context(
+            self.tmp, os.path.join("suites", "ltp_x"), "ltp:x",
+            {"chmod01": {"error": "TFAIL chmod failed",
+                         "context": ["TFAIL chmod failed", "left 1 right 2"]}})
+        self.assertEqual(rel, os.path.join("suites", "ltp_x", "error_candidates.json"))
+        with open(os.path.join(self.tmp, "error_candidates.json"), encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(data["suite"], "ltp:x")
+        self.assertEqual(data["cases"]["chmod01"]["context"][1], "left 1 right 2")
+
+    def test_no_candidates_means_no_file(self):
+        self.assertIsNone(runner._write_error_context(
+            self.tmp, "suites/ltp_x", "ltp:x", {}))
+
+    def test_attribution_groups_every_case(self):
+        suites = [{
+            "suite": "ltp:posix-cv-smoke",
+            "failed_cases": [{"case": "gf20", "group": "g-ltp-posix-cv-smoke"}],
+        }]
+        groups, risks = runner._attribution(suites)
+        self.assertEqual(groups[0]["id"], "g-ltp-posix-cv-smoke")
+        self.assertEqual(groups[0]["cases"], ["gf20"])
+        self.assertEqual(groups[0]["class"], "unknown_failure")
+        self.assertLessEqual(len(risks[0]), 160)
+
+
+class LtpBaselineTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = os.path.join(self.tmp, "cvtest")
+        self.known = os.path.join(self.root, "suites", "ltp", "known-failures")
+        os.makedirs(self.known)
+        os.makedirs(os.path.join(self.root, "suites", "ltp", "exclusions"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_missing_baseline_is_none(self):
+        path, tags = runner.ltp_known_failures("ltp:syscalls-jfs", root=self.root)
+        self.assertIsNone(path)
+        self.assertEqual(tags, set())
+
+    def test_reads_tags_and_comments(self):
+        with open(os.path.join(self.known, "syscalls-jfs.txt"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("# environment gap\nfanotify01   # comment\nopen01\n")
+        path, tags = runner.ltp_known_failures("ltp:syscalls-jfs", root=self.root)
+        self.assertTrue(path.endswith("syscalls-jfs.txt"))
+        self.assertEqual(tags, {"fanotify01", "open01"})
+
+    def test_classify_known_new_stale_and_real_failed(self):
+        cases = [{"case": "open01"}, {"case": "mmap01"}, {"case": "gf01"}]
+        verdict = runner._ltp_classify(cases, {"gf01"}, 3,
+                                       {"open01", "stale01"})
+        self.assertEqual(verdict["failed"], 3)
+        self.assertEqual(verdict["known"], 1)
+        self.assertEqual(verdict["new"], 1)
+        self.assertEqual(verdict["stale"], 1)
+        self.assertEqual(verdict["real_failed"], 1)
+        self.assertEqual(verdict["known_cases"], ["open01"])
+        self.assertEqual(verdict["new_cases"], ["mmap01"])
+        self.assertEqual(verdict["stale_entries"], ["stale01"])
+
+    def test_attribution_marks_accepted_failures_pre_existing(self):
+        suites = [{
+            "suite": "ltp:syscalls-jfs",
+            "failed_cases": [{"case": "open01", "group": "g-ltp-syscalls-jfs"}],
+            "classification": {"known": 1, "new": 0, "stale": 0},
+        }]
+        groups, risks = runner._attribution(suites)
+        self.assertEqual(groups[0]["class"], "pre_existing_failure")
+        self.assertEqual(groups[0]["confidence"], "high")
+        self.assertIn("baseline", risks[0])
 
 
 if __name__ == "__main__":

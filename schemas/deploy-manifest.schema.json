@@ -123,8 +123,8 @@
         },
         "image": {
           "type": "string",
-          "pattern": "^[^@\\s]+@sha256:[0-9a-f]{64}$",
-          "description": "Build/test image pinned by digest; mutable tags alone are not reproducible evidence."
+          "pattern": "^(?:[^@\\s]+@sha256:[0-9a-f]{64}|sha256:[0-9a-f]{64})$",
+          "description": "Build/test image pinned by digest, or a local image id when the lane builds the image in the same job. Mutable tags alone are not reproducible evidence."
         },
         "toolchain": {
           "type": "string",

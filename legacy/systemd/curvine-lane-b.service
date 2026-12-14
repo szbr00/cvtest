@@ -13,7 +13,7 @@ Nice=10
 TimeoutStartSec=2h
 TimeoutStopSec=180s
 SyslogIdentifier=curvine-lane-b
-ExecStart=/bin/bash ${REPO_DIR}/lanes/lane-b.sh
+ExecStart=/bin/bash ${REPO_DIR}/legacy/lane-b.sh
 # Timeout kills the whole cgroup and skips the runner's own teardown; this
 # best-effort down releases the lock and removes leftover processes/mounts.
-ExecStopPost=-/bin/bash ${REPO_DIR}/lanes/lane-b-stop.sh
+ExecStopPost=-/bin/bash ${REPO_DIR}/legacy/lane-b-stop.sh

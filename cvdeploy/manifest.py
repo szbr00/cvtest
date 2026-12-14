@@ -13,7 +13,7 @@ _VERSION_RE = re.compile(
 # may use that form, and the commit suffix must match manifest.build.commit.
 _BUILD_DIR_VERSION_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*-([0-9a-f]{7,40})$")
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
-_IMAGE_RE = re.compile(r"^[^@\s]+@sha256:[0-9a-f]{64}$")
+_IMAGE_RE = re.compile(r"^(?:[^@\s]+@sha256:[0-9a-f]{64}|sha256:[0-9a-f]{64})$")
 _FORBIDDEN_VERSIONS = {"latest", "main", "master", "head"}
 _FORBIDDEN_MOUNT_PREFIXES = ("--mnt-path", "--conf")
 
@@ -146,7 +146,7 @@ def validate(data):
             errors.append("build.commit must be 40 lowercase hex characters")
         image = build.get("image")
         if not isinstance(image, str) or not _IMAGE_RE.match(image):
-            errors.append("build.image must be <ref>@sha256:<64 lowercase hex>")
+            errors.append("build.image must be <ref>@sha256:<64 lowercase hex> or sha256:<64 lowercase hex>")
         toolchain = build.get("toolchain")
         if not isinstance(toolchain, str) or not toolchain.strip():
             errors.append("build.toolchain must be a non-empty string")

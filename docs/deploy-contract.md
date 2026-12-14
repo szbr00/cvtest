@@ -1,4 +1,4 @@
-# 部署契约（P1，对应 manifest/cluster schema_version 1、run.json schema_version 2）
+# 部署契约（P1，对应 manifest/cluster schema_version 1、run.json schema_version 3）
 
 > 本文是 `schemas/` 三份 schema 的配套说明。字段级约束以 schema 为准，本文只描述
 > 不变量、推导规则和证据位置；与 schema 一起随 `cvdeploy/` 维护。
@@ -169,19 +169,23 @@ mount/data_path 记为 ok=true 且注明未验证；声明 `requires_mount` 的�
 
 | code | 含义 | 对应 `run.json` |
 | ---: | --- | --- |
-| 0 | 全部套件通过 | `status=passed` |
+| 0 | 全部套件通过（含已登记的 known failures） | `passed` / `known_failures` |
 | 1 | 套件失败、构建失败或部署后阶段失败 | `failed` / `deploy_failed` / `build_failed` / `aborted` |
 | 2 | 用法错误、manifest 校验失败、preflight 环境不满足 | `deploy_failed`（能写时）+ `phase=preflight` |
 
 不新增退出码 3；细分靠 `run.json.status` 与 `failure_attribution`。构建阶段（`phase=build`）
 的失败一律映射为 1，包括 `build_failed`、`build_dir_missing`、`build_version_unreadable`。
+源码测试阶段（`phase=tests`）的新增失败同样映射为 1；已知失败全部命中时 run 状态为
+`known_failures`（退出 0），套件条目带 `classification {known,new,stale}`。schema v3 另外
+记录 `build.image_kind`（`digest`/`local`）与私有 `lane` 块（`name`、`host_run_id`、
+可选 `workflow_run_id`），公开报告不会复制该块。
 没有 `run.json` 视为 harness/wrapper 自身故障，而不是部署或套件失败。
 
 ## 11. 证据目录
 
 ```text
 <runs_dir>/<run_id>/
-├── run.json                 # 聚合结果（schema_version 2）
+├── run.json                 # 聚合结果（schema_version 3）
 ├── logs/deploy.log          # doctor/up/down 全过程
 ├── logs/services/           # 退出前从 work_dir 复制的 *.out 与 service log
 ├── logs/build.log           # 仅 build_failed：构建输出
