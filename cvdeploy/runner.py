@@ -249,9 +249,9 @@ def _ltp_evidence(json_path, suite, failed_count):
         with open(json_path, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
     except (OSError, ValueError):
-        return {}, []
+        return {}, [], {}
     if not isinstance(payload, dict):
-        return {}, []
+        return {}, [], {}
 
     reported = {}
     for case in payload.get("test_cases") or []:
@@ -275,23 +275,26 @@ def _ltp_evidence(json_path, suite, failed_count):
     }
     excluded = evidence.ltp_exclusions(CVTEST_ROOT)
     group = _ltp_group_id(suite)
-    failed_cases = [
-        {
+    failed_cases = []
+    contexts = {}
+    for name in sorted(set(log_failed) | reported_failed):
+        error, context = evidence.failure_context(log_failed.get(name, ""))
+        failed_cases.append({
             "case": name,
             "suite": suite,
             "status": "FAIL",
-            "error": evidence.key_error(log_failed.get(name, "")),
+            "error": error,
             "group": group,
-        }
-        for name in sorted(set(log_failed) | reported_failed)
-    ]
+        })
+        if context:
+            contexts[name] = {"error": error, "context": context}
     excluded_hits = sum(1 for case in failed_cases if case["case"] in excluded)
     counts = {
         "real_failed": max(int(failed_count) - excluded_hits, 0),
         "report_errors": report_errors,
         "source_failed": len(log_failed),
     }
-    return counts, failed_cases
+    return counts, failed_cases, contexts
 
 
 # xfstests prints a failed case as "<group>/<NNN> - output mismatch (see
@@ -304,7 +307,12 @@ XFSTESTS_LOG_LIMIT = 1024 * 1024
 
 
 def _xfstests_case_errors(json_path):
-    """Return {case: short error} from the suite log, or None without a log."""
+    """Return ({case: {error, context}} from the suite log), or None.
+
+    The added line states the behavior that diverged, so it is preferred over
+    the removed golden line for the published error; the context keeps the
+    publishable diff lines of the block for the attribution agent.
+    """
     log_path = os.path.join(os.path.dirname(os.path.abspath(json_path)), "run.log")
     try:
         with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
@@ -312,12 +320,14 @@ def _xfstests_case_errors(json_path):
     except OSError:
         return None
     first = {}
+    raw = {}
     current = None
     for line in lines:
         match = XFSTESTS_MISMATCH_RE.match(line)
         if match:
             current = match.group(1)
             first.setdefault(current, {"+": "", "-": ""})
+            raw.setdefault(current, [])
             continue
         if current is None:
             continue
@@ -325,15 +335,24 @@ def _xfstests_case_errors(json_path):
             current = None
             continue
         match = XFSTESTS_DIFF_RE.match(line)
-        if match and not first[current][match.group(1)]:
-            text = evidence.key_error(match.group(2))
-            if text:
-                first[current][match.group(1)] = text
-    return {name: pair["+"] or pair["-"] for name, pair in first.items()}
+        if match:
+            raw[current].append(match.group(2))
+            if not first[current][match.group(1)]:
+                text = evidence.key_error(match.group(2))
+                if text:
+                    first[current][match.group(1)] = text
+    details = {}
+    for name, pair in first.items():
+        error = pair["+"] or pair["-"]
+        _, context = evidence.failure_context("\n".join(raw.get(name, [])))
+        if error:
+            context = [error] + [line for line in context if line != error]
+        details[name] = {"error": error, "context": context[:evidence.MAX_CONTEXT]}
+    return details
 
 
 def _xfstests_evidence(json_path, suite):
-    """Return failed-case records, in-result classification and log-side count.
+    """Return failed cases, classification, log-side count and candidates.
 
     xfstests writes every case status into result.json and keeps the
     known/new split inside the same file instead of a sibling baseline file.
@@ -346,14 +365,15 @@ def _xfstests_evidence(json_path, suite):
         with open(json_path, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
     except (OSError, ValueError):
-        return [], None, None
+        return [], None, None, {}
     if not isinstance(payload, dict):
-        return [], None, None
+        return [], None, None, {}
 
     log_errors = _xfstests_case_errors(json_path)
     errors = log_errors or {}
     group = "g-" + suite.replace(":", "-")
     failed_cases = []
+    contexts = {}
     for case in payload.get("test_cases") or []:
         if not isinstance(case, dict):
             continue
@@ -362,13 +382,16 @@ def _xfstests_evidence(json_path, suite):
             continue
         if not CASE_NAME_WITH_GROUP_RE.match(name):
             continue
+        detail = errors.get(name) or {}
         failed_cases.append({
             "case": name,
             "suite": suite,
             "status": "FAIL",
-            "error": errors.get(name) or ("output mismatch" if name in errors else ""),
+            "error": detail.get("error") or ("output mismatch" if name in errors else ""),
             "group": group,
         })
+        if detail.get("context"):
+            contexts[name] = detail
 
     classified = payload.get("known_failures")
     classification = None
@@ -380,7 +403,22 @@ def _xfstests_evidence(json_path, suite):
                                ("stale", "stale_entries"))
         }
     source_failed = None if log_errors is None else len(log_errors)
-    return failed_cases, classification, source_failed
+    return failed_cases, classification, source_failed, contexts
+
+
+def _write_error_context(suite_dir, suite_rel_dir, suite, contexts):
+    """Write the failure candidates beside the result; return the rel path.
+
+    The public run.json keeps one sanitized sentence per case. The whole
+    ranked list stays in the suite directory for the attribution agent, which
+    can then tell a rule mistake from a genuinely quiet log.
+    """
+    if not contexts:
+        return None
+    atomic_write_json(
+        os.path.join(suite_dir, "error_candidates.json"),
+        {"suite": suite, "cases": contexts})
+    return os.path.join(suite_rel_dir, "error_candidates.json")
 
 
 def _run_dir(runs_dir, instance_id, run_id=None):
@@ -523,10 +561,15 @@ def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=F
             "duration_ms": int((time.time() - step) * 1000),
         }
         if entry["tool"] == "ltp":
-            extras, failed_cases = _ltp_evidence(json_path, suite, counts["failed"])
+            extras, failed_cases, contexts = _ltp_evidence(
+                json_path, suite, counts["failed"])
             counts.update(extras)
             if failed_cases:
                 entry["failed_cases"] = failed_cases[:200]
+            context_rel = _write_error_context(
+                suite_dir, suite_rel_dir, suite, contexts)
+            if context_rel:
+                extra_artifacts.append(context_rel)
             baseline_file, baseline = ltp_known_failures(suite)
             known_only = False
             if baseline_file:
@@ -559,14 +602,18 @@ def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=F
                 entry["status"] = "passed"
                 known_failures_seen = True
         elif entry["tool"] == "xfstests":
-            failed_cases, classification, source_failed = _xfstests_evidence(
-                json_path, suite)
+            failed_cases, classification, source_failed, contexts = (
+                _xfstests_evidence(json_path, suite))
             if failed_cases:
                 entry["failed_cases"] = failed_cases[:200]
             if classification is not None:
                 entry["classification"] = classification
             if source_failed is not None:
                 counts["source_failed"] = source_failed
+            context_rel = _write_error_context(
+                suite_dir, suite_rel_dir, suite, contexts)
+            if context_rel:
+                extra_artifacts.append(context_rel)
         suites.append(entry)
         if suite_status != "passed":
             status = "aborted" if suite_reason[0] == "suite_aborted" else "failed"

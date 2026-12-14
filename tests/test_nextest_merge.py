@@ -121,6 +121,11 @@ class JunitTest(unittest.TestCase):
         )
         self.assertEqual(verdict["failed_cases"][0]["error"],
                          "the failover never rejected a write")
+        # The context for the analyst carries the final attempt's line and is
+        # cut at the daemon tail, so the corrupt first attempt cannot leak in.
+        detail = verdict["contexts"][
+            "curvine-server::serving_gate_failover_test::abrupt_failover"]
+        self.assertEqual(detail["context"], ["the failover never rejected a write"])
 
 
 class CaseEvidenceTest(unittest.TestCase):
@@ -402,6 +407,15 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(entry["counts"]["source_failed"], 2)
         self.assertEqual(len(run["failure_groups"]), 2)
         self.assertIn(os.path.join("suites", "nextest_ci", "junit.xml"), run["artifacts"])
+        self.assertIn(os.path.join("suites", "nextest_ci", "error_candidates.json"),
+                      run["artifacts"])
+        with open(os.path.join(self.suite, "error_candidates.json"),
+                  encoding="utf-8") as handle:
+            candidates = json.load(handle)
+        self.assertEqual(candidates["suite"], "nextest:ci")
+        self.assertEqual(
+            candidates["cases"]["curvine-proto::proto_pipeline_test::round_trip"]
+            ["context"][0], "assertion left right failed")
 
 
 if __name__ == "__main__":

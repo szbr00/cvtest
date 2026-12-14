@@ -34,7 +34,7 @@ TOP_FILES = ("nightly.json", "lane.json", "plan.json", "aggregate.json",
 # result.json is the per-suite evidence the renderer reads for known/new
 # classification (xfstests keeps it inside result.json; other tools beside it).
 JOB_FILES = ("run.json", "result.json", "known_failures.json",
-             "test_summary.json")
+             "test_summary.json", "error_candidates.json")
 MAX_JOB_FILE = "4M"
 SSH_OPTS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=15")
 

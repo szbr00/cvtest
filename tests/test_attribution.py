@@ -354,6 +354,25 @@ class AttributionTest(unittest.TestCase):
         self.assertEqual(by_name[NEW]["classification"], "new")
         self.assertTrue(by_name[KNOWN]["error"])
 
+    def test_candidate_lines_ride_along_with_the_record(self):
+        run_json, run_dir, _ = make_run(self.tmp)
+        write_json(
+            os.path.join(run_dir, "suites", "nextest_ci", "error_candidates.json"),
+            {"suite": "nextest:ci", "cases": {
+                KNOWN: {"error": "snapshot marker rebuild failed",
+                        "context": ["snapshot marker rebuild failed",
+                                    "writers finished before the kill"]},
+            }})
+        records = attribution.build_records(
+            self._read(run_json), os.path.dirname(run_json))
+        by_name = {record["case"]: record for record in records}
+        self.assertEqual(by_name[KNOWN]["context"], [
+            "snapshot marker rebuild failed",
+            "writers finished before the kill",
+        ])
+        # A case without a sidecar entry keeps the old record shape.
+        self.assertNotIn("context", by_name[NEW])
+
 
 class GroupsFileTest(unittest.TestCase):
     """Offline attribution: the analysis arrives from a local file."""

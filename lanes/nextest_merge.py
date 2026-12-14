@@ -95,6 +95,7 @@ def _case_evidence(summary, classification, failures, suite_name):
     new = set(classification.get("new_cases") or [])
     packages = {}
     cases = []
+    contexts = {}
     for case in summary.get("test_cases") or []:
         if not isinstance(case, dict):
             continue
@@ -111,14 +112,17 @@ def _case_evidence(summary, classification, failures, suite_name):
             collected["new"] += 1
         if len(name) > MAX_CASE_NAME:
             continue
+        error, context = evidence.failure_context(
+            _lookup(failures, package, test_file, test_case))
         cases.append({
             "case": name,
             "suite": suite_name,
             "status": "FAIL",
-            "error": evidence.key_error(
-                _lookup(failures, package, test_file, test_case)),
+            "error": error,
             "group": group,
         })
+        if context:
+            contexts[name] = {"error": error, "context": context}
     groups = []
     for group_id, collected in packages.items():
         pre_existing = not collected["new"]
@@ -134,7 +138,7 @@ def _case_evidence(summary, classification, failures, suite_name):
                 "rerun %s and check it against the baseline" % (collected["name"] or "nextest")),
             "cases": collected["cases"][:MAX_FAILED_CASES],
         })
-    return cases[:MAX_FAILED_CASES], groups
+    return cases[:MAX_FAILED_CASES], groups, contexts
 
 
 def classify(summary, classification, test_rc, junit=None, suite_name="nextest"):
@@ -179,7 +183,8 @@ def classify(summary, classification, test_rc, junit=None, suite_name="nextest")
         rate = min(max(rate, 0.0), 1.0)
 
     bodies, logged = junit if junit else ({}, None)
-    failed_cases, groups = _case_evidence(summary, classification, bodies, suite_name)
+    failed_cases, groups, contexts = _case_evidence(
+        summary, classification, bodies, suite_name)
     return {
         "status": status,
         "reason": reason,
@@ -191,6 +196,7 @@ def classify(summary, classification, test_rc, junit=None, suite_name="nextest")
         "has_summary": have_summary,
         "failed_cases": failed_cases,
         "groups": groups,
+        "contexts": contexts,
         "source_failed": logged,
     }
 
@@ -283,6 +289,10 @@ def merge(nextest_dir, run_json, duration_ms, test_rc, profile):
         "stale_failures": verdict["stale"],
     }
     _write(result_path, result)
+    contexts = verdict.get("contexts") or {}
+    if contexts:
+        _write(os.path.join(suite_dir, "error_candidates.json"),
+               {"suite": suite_name, "cases": contexts})
 
     if os.path.isfile(run_json):
         run = _load(run_json)
@@ -297,7 +307,7 @@ def merge(nextest_dir, run_json, duration_ms, test_rc, profile):
         )
         artifacts = run.setdefault("artifacts", [])
         for name in ("result.json", "run.log", "junit.xml", "test_summary.json",
-                     "known_failures.json"):
+                     "known_failures.json", "error_candidates.json"):
             path = os.path.join(suite_dir, name)
             if not os.path.isfile(path):
                 continue

@@ -646,12 +646,18 @@ class LtpEvidenceTest(unittest.TestCase):
         path = self._result(
             "startup='now'\ntag=gf01 stat=1 core=no\ntag=chmod01 stat=1 core=no\n", cases
         )
-        counts, failed_cases = runner._ltp_evidence(path, "ltp:posix-cv-smoke", 2)
+        counts, failed_cases, contexts = runner._ltp_evidence(
+            path, "ltp:posix-cv-smoke", 2)
         self.assertEqual(counts["real_failed"], 1)
         self.assertEqual(counts["report_errors"], 0)
         self.assertEqual(counts["source_failed"], 2)
         self.assertEqual([case["case"] for case in failed_cases], ["chmod01", "gf01"])
         self.assertEqual(failed_cases[0]["group"], "g-ltp-posix-cv-smoke")
+        # Without an output block the detail is the stat summary, which still
+        # sanitizes into a line ("gf01 1 no"); the candidates mirror exactly
+        # what key_error would have published.
+        self.assertEqual(sorted(contexts), ["chmod01", "gf01"])
+        self.assertEqual(contexts["gf01"]["context"], ["gf01 1 no"])
 
     def test_log_and_result_disagreement_counts(self):
         cases = [{"name": "gf01", "status": "FAILED"},
@@ -659,7 +665,7 @@ class LtpEvidenceTest(unittest.TestCase):
         path = self._result(
             "startup='now'\ntag=gf01 stat=1 core=no\ntag=chmod01 stat=0 core=no\n", cases
         )
-        counts, _ = runner._ltp_evidence(path, "ltp:posix-cv-smoke", 2)
+        counts, _, _ = runner._ltp_evidence(path, "ltp:posix-cv-smoke", 2)
         self.assertEqual(counts["report_errors"], 1)
         self.assertEqual(counts["source_failed"], 1)
 
@@ -698,8 +704,8 @@ class LtpEvidenceTest(unittest.TestCase):
                 "    +SCRATCH_MNT/orig1 SCRATCH_MNT/fsv1 differ: char 5177345, line 20560\n"
                 "generic/097         0s\n"
             )
-        failed_cases, classification, source_failed = runner._xfstests_evidence(
-            path, "xfstests:generic")
+        failed_cases, classification, source_failed, contexts = (
+            runner._xfstests_evidence(path, "xfstests:generic"))
         self.assertEqual([case["case"] for case in failed_cases],
                          ["generic/035", "generic/089", "generic/795"])
         self.assertEqual(failed_cases[0]["group"], "g-xfstests-generic")
@@ -715,6 +721,14 @@ class LtpEvidenceTest(unittest.TestCase):
         # The log's distinct mismatch blocks are the log-side count the report
         # reconciles against result.json (which also lists /abs/name).
         self.assertEqual(source_failed, 3)
+        # Candidates keep the lines that lost the first-pick rule, and the
+        # added line leads the list. A block whose only line is unpublishable
+        # (hex-shaped offsets) contributes no candidates at all.
+        self.assertEqual(sorted(contexts), ["generic/035", "generic/089"])
+        self.assertEqual(contexts["generic/035"]["context"][0],
+                         "nlink is 1, should be 0")
+        self.assertIn("completed 50 iterations",
+                      contexts["generic/089"]["context"])
 
     def test_xfstests_without_a_log_has_no_source_count(self):
         suite_dir = tempfile.mkdtemp()
@@ -723,11 +737,27 @@ class LtpEvidenceTest(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as handle:
             json.dump({"test_cases": [{"name": "generic/001", "status": "FAILED"}]},
                       handle)
-        failed_cases, classification, source_failed = runner._xfstests_evidence(
-            path, "xfstests:generic")
+        failed_cases, classification, source_failed, contexts = (
+            runner._xfstests_evidence(path, "xfstests:generic"))
         self.assertEqual([case["case"] for case in failed_cases], ["generic/001"])
         self.assertIsNone(classification)
         self.assertIsNone(source_failed)
+        self.assertEqual(contexts, {})
+
+    def test_error_candidates_are_written_beside_the_suite(self):
+        rel = runner._write_error_context(
+            self.tmp, os.path.join("suites", "ltp_x"), "ltp:x",
+            {"chmod01": {"error": "TFAIL chmod failed",
+                         "context": ["TFAIL chmod failed", "left 1 right 2"]}})
+        self.assertEqual(rel, os.path.join("suites", "ltp_x", "error_candidates.json"))
+        with open(os.path.join(self.tmp, "error_candidates.json"), encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(data["suite"], "ltp:x")
+        self.assertEqual(data["cases"]["chmod01"]["context"][1], "left 1 right 2")
+
+    def test_no_candidates_means_no_file(self):
+        self.assertIsNone(runner._write_error_context(
+            self.tmp, "suites/ltp_x", "ltp:x", {}))
 
     def test_attribution_groups_every_case(self):
         suites = [{

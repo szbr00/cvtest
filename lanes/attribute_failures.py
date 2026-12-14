@@ -88,6 +88,9 @@ Return JSON only, shaped as {\"groups\": [...]}. Each group:
 - cases: exact case names from the input that share this root cause
 
 Rules:
+- A record may carry context lines: error is the rule's first pick and
+  context lists the other candidate lines from the same log. Use them to
+  judge the root cause instead of trusting error alone.
 - Group by root cause, not by suite. Cases in the known baseline are
   pre_existing_failure; a failure absent from the baseline is product_failure
   unless the evidence points at harness, config or environment.
@@ -186,6 +189,26 @@ def _case_error(suite_dir, case):
     return ""
 
 
+def _case_context(suite_dir, name):
+    """Alternate failure lines the rule skipped, from error_candidates.json.
+
+    The lane writes one sanitized sentence into run.json; the suite directory
+    keeps the ranked candidates so this step can hand the agent the lines the
+    rule dropped. Values are re-checked here because the file may predate the
+    current whitelist.
+    """
+    data = _load(os.path.join(suite_dir, "error_candidates.json"))
+    entry = (data.get("cases") or {}).get(str(name))
+    if not isinstance(entry, dict):
+        return []
+    lines = []
+    for raw in entry.get("context") or []:
+        text = evidence.safe_text(raw, MAX_TEXT)
+        if text and text not in lines:
+            lines.append(text)
+    return lines[:evidence.MAX_CONTEXT]
+
+
 def _suite_dir(run_dir, entry):
     rel = entry.get("json_path")
     if isinstance(rel, str) and rel:
@@ -194,14 +217,17 @@ def _suite_dir(run_dir, entry):
     return os.path.join(run_dir, "suites", name)
 
 
-def _record(suite, name, status, error, group):
-    return {
+def _record(suite, name, status, error, group, context=None):
+    record = {
         "suite": suite,
         "case": name,
         "classification": status,
         "error": evidence.safe_text(error, MAX_TEXT),
         "old_group": group,
     }
+    if context:
+        record["context"] = context
+    return record
 
 
 def build_records(run, run_dir, baseline=None):
@@ -223,7 +249,8 @@ def build_records(run, run_dir, baseline=None):
                 return
             seen.add(key)
             if len(records) < MAX_RECORDS:
-                records.append(_record(suite, name, status, error, group))
+                records.append(_record(suite, name, status, error, group,
+                                       _case_context(suite_dir, name)))
 
         for case in entry.get("failed_cases") or []:
             if not isinstance(case, dict):

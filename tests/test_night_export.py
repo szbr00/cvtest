@@ -70,6 +70,7 @@ class FetchTest(unittest.TestCase):
         self.assertIn("nightly.json", command)
         self.assertIn("-name run.json", command)
         self.assertIn("-name result.json", command)
+        self.assertIn("-name error_candidates.json", command)
         self.assertIn("-size -4M", command)
 
     def test_verify_rejects_unrendered_night(self):

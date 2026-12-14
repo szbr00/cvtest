@@ -263,3 +263,30 @@ F.4 复核（2026-12-08，链路侧）：`7158b2a` 确实把两块都落盘了�
 `tools/render_public_report.py` 正常输出 Performance 两表与 `Suites remaining`。
 `bash tests/run.sh` 全绿。真实容器内的 perf 端口与耗时仍需在 nightly 首次运行确认。
 
+
+## I. 失败候选日志（2026-12-14）
+
+公开报告的 `failed_cases[].error` 只有一句；规则挑错时 agent 无从复核。现在每个套件在
+`result.json` 旁写一份 `error_candidates.json`，只给归因环节看，不进入公开报告：
+
+```json
+{"suite": "nextest:nightly", "cases": {
+  "curvine-server::serving_gate_failover_test::abrupt_failover_during_writes_keeps_inode_ids_unique": {
+    "error": "the failover never rejected a write",
+    "context": ["the failover never rejected a write"]}}}
+```
+
+- 生成：`cvdeploy/evidence.py` 的 `failure_context()` 与 `key_error()` 共用同一套剥离规则
+  和 E 节白名单；带 panic/assert/TFAIL/refused/timeout 等提示的行排前，其余按日志顺序，
+  去重后最多 5 条；遇到 `daemon N log tail:` 或 nextest 的控制台回显
+  （`<system-out>` / `test ... FAILED` / `failures:` / `test result:`）立即停止，
+  其后的行既不发布也不入候选。
+- 主句仍是 `error`（与 `key_error()` 相同），`run.json` 只发布这一句；`context` 只作为
+  归因输入。规则仍是发布口径：agent 可以借助候选行判断根因和分组，但写回报告的仍是
+  白名单内的短句。
+- 生产者：`lanes/nextest_merge.py`（junit 失败体，`rerunFailure` 为准）、
+  `cvdeploy/runner.py`（LTP 的 `<<<test_output>>>` 块、xfstests 的 diff 块，新增行优先）。
+  文件路径登记进 `run.json.artifacts`。
+- 消费：`tools/nightly/fetch_night.py` 的 `JOB_FILES` 已包含它，mirror 里可直接读；
+  `lanes/attribute_failures.py` 把 `context` 附到每条归因记录（字段 `context`），
+  本地 agent 与 endpoint prompt 都能看到。老 run 没有该文件时记录形状不变。

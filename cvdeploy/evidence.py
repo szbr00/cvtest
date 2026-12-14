@@ -59,7 +59,8 @@ METRIC_RE = re.compile(r"\b(?:tag|stime|dur|exit|stat|core|cu|cs|conf|pid)=")
 # LTP prints TINFO/TPASS lines that mention timeout or failed while describing
 # setup; they explain nothing about the failure.
 NOISE_RE = re.compile(
-    r"^(?:left|right|note|location|version|stack backtrace|TINFO\b|TPASS\b)",
+    r"^(?:left|right|note|location|version|stack backtrace|running \d+ tests?"
+    r"|system-out|system-err|----|failure message|TINFO\b|TPASS\b)",
     re.IGNORECASE,
 )
 HINT_RE = re.compile(
@@ -69,7 +70,16 @@ HINT_RE = re.compile(
 # A Rust test panic can append daemon log tails; their WARN/ERROR lines are
 # context, not the reason, and a timestamped line is unpublishable anyway.
 DAEMON_TAIL_RE = re.compile(r"^daemon\s+\d+\s+log tail:")
+# nextest appends its console echo ("<system-out>", "test <name> ... FAILED",
+# "failures:", "test result:") to a panic body; those lines repeat the
+# verdict, not a cause. The tag arrives unescaped from the junit failure body.
+TEST_ECHO_RE = re.compile(
+    r"^(?:<?system-(?:out|err)>?|test\s+\S.*\.\.\.\s+(?:FAILED|ok|ignored)\b"
+    r"|failures:\s*$|test result:)")
 MIN_KEY_ERROR = 8
+# The agent that attributes failures sees the alternates the rule skipped, so
+# a log with several plausible sentences is not reduced to one guess.
+MAX_CONTEXT = 5
 
 
 def _drop_unbalanced(text):
@@ -99,18 +109,20 @@ def safe_text(value, limit=80):
     return text
 
 
-def key_error(value, limit=80):
-    """Return the sentence that explains a failure, or an empty string.
+def failure_context(value, limit=80, maximum=MAX_CONTEXT):
+    """Return (key_error, ranked candidates) for a failure log.
 
-    runltp puts the reason in its own output block and prefixes it with the
-    source file; a Rust panic prefixes it with the thread name, the pid and a
-    workspace path. Those prefixes are exactly what a public report may not
-    quote, so the reason is read out of the line rather than passed through as
-    a whole log record.
+    Every line goes through the same stripping and whitelist key_error uses.
+    Hint-bearing lines (panic, assert, TFAIL, refused, ...) rank first, the
+    rest keep log order; the head is what the report publishes. Writing the
+    whole list to the suite directory lets an analysis agent see the lines
+    the rule skipped instead of trusting one guess. A daemon log tail (or
+    nextest's console echo of the verdict) ends the scan: everything below
+    it repeats the outcome or is context the report must not quote.
     """
-    fallback = ""
+    hints, rest, seen = [], [], set()
     for raw in str(value or "").splitlines():
-        if DAEMON_TAIL_RE.match(raw.strip()):
+        if DAEMON_TAIL_RE.match(raw.strip()) or TEST_ECHO_RE.match(raw.strip()):
             break
         line = SOURCE_PATH_RE.sub(" ", METRIC_RE.sub(" ",
             PANIC_PREFIX_RE.sub(" ", LOCATION_RE.sub("", raw))))
@@ -123,13 +135,24 @@ def key_error(value, limit=80):
         if NOISE_RE.match(line.strip()):
             continue
         candidate = safe_text(line, limit)
-        if not candidate or len(candidate) < MIN_KEY_ERROR:
+        if not candidate or len(candidate) < MIN_KEY_ERROR or candidate in seen:
             continue
-        if HINT_RE.search(raw):
-            return candidate
-        if not fallback:
-            fallback = candidate
-    return fallback
+        seen.add(candidate)
+        (hints if HINT_RE.search(raw) else rest).append(candidate)
+    ranked = (hints + rest)[:maximum]
+    return (ranked[0] if ranked else ""), ranked
+
+
+def key_error(value, limit=80):
+    """Return the sentence that explains a failure, or an empty string.
+
+    runltp puts the reason in its own output block and prefixes it with the
+    source file; a Rust panic prefixes it with the thread name, the pid and a
+    workspace path. Those prefixes are exactly what a public report may not
+    quote, so the reason is read out of the line rather than passed through as
+    a whole log record.
+    """
+    return failure_context(value, limit, 1)[0]
 
 
 def slug(value):

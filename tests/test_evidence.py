@@ -185,6 +185,41 @@ class KeyErrorTest(unittest.TestCase):
         self.assertEqual(evidence.key_error(raw),
                          "the failover never rejected a write")
 
+    def test_candidates_keep_the_lines_the_rule_skipped(self):
+        raw = ("thread 'failover' (1) panicked at t.rs:258:9:\n"
+               "the failover never rejected a write\n"
+               "writers finished before the kill\n"
+               "daemon 2 log tail:\n"
+               "2026/12/13 18:56:15.327 WARN client session heartbeat failed\n")
+        error, context = evidence.failure_context(raw)
+        self.assertEqual(error, "the failover never rejected a write")
+        self.assertEqual(context, [
+            "the failover never rejected a write",
+            "writers finished before the kill",
+        ])
+        self.assertEqual(evidence.key_error(raw), context[0])
+
+    def test_the_nextest_echo_ends_the_scan(self):
+        raw = ("thread 'x' (1) panicked at t.rs:1:1:\n"
+               "assertion failed\n"
+               "note: run with RUST_BACKTRACE=1\n"
+               "                <system-out>\n"
+               "running 1 test\n"
+               "test test_x ... FAILED\n"
+               "failures:\n"
+               "    test_x\n"
+               "test result: FAILED. 0 passed 1 failed\n"
+               "                <system-err>\n")
+        error, context = evidence.failure_context(raw)
+        self.assertEqual(error, "assertion failed")
+        self.assertEqual(context, ["assertion failed"])
+
+    def test_candidates_are_capped_and_deduplicated(self):
+        raw = "\n".join(["assertion failed %d" % i for i in range(9)])
+        _, context = evidence.failure_context(raw, maximum=3)
+        self.assertEqual(len(context), 3)
+        self.assertEqual(context[0], "assertion failed 0")
+
 
 class ExclusionsTest(unittest.TestCase):
     def test_repo_exclusions_are_tag_sets(self):
