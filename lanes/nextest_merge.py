@@ -29,7 +29,8 @@ MAX_FAILED_CASES = 200
 MAX_CASE_NAME = 200
 JUNIT_CASE_RE = re.compile(r"<testcase\b([^>]*?)(?:/>|>(.*?)</testcase>)", re.S)
 JUNIT_ATTR_RE = re.compile(r'\b(name|classname)="([^"]*)"')
-JUNIT_FAILURE_RE = re.compile(r"<(?:failure|error)\b[^>]*>(.*?)</(?:failure|error)>", re.S)
+JUNIT_FAILURE_RE = re.compile(
+    r"<(failure|rerunFailure|error)\b[^>]*>(.*?)</\1>", re.S)
 
 
 def _load(path):
@@ -52,7 +53,8 @@ def junit_failures(path):
 
     The junit report is the log-side source: a case listed as failed by
     nextest but missing here (or the reverse) is what the reconciliation
-    column in the public report shows.
+    column in the public report shows. A retried case keeps its last body:
+    `rerunFailure` is the attempt whose verdict stands.
     """
     try:
         with open(path, "r", encoding="utf-8") as handle:
@@ -62,14 +64,14 @@ def junit_failures(path):
     bodies = {}
     failures = 0
     for attrs, block in JUNIT_CASE_RE.findall(text):
-        body = JUNIT_FAILURE_RE.search(block or "")
-        if not body:
+        matches = JUNIT_FAILURE_RE.findall(block or "")
+        if not matches:
             continue
         failures += 1
         pairs = dict(JUNIT_ATTR_RE.findall(attrs))
         name = pairs.get("name")
         if name:
-            bodies[name] = html.unescape(body.group(1))
+            bodies[name] = html.unescape(matches[-1][1])
     return bodies, failures
 
 

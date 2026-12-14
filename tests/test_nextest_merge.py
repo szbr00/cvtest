@@ -83,6 +83,45 @@ class JunitTest(unittest.TestCase):
         self.assertEqual(nextest_merge.junit_failures("/nonexistent/junit.xml"),
                          ({}, None))
 
+    def test_the_rerun_body_is_the_attempt_whose_verdict_stands(self):
+        junit = (
+            '<testsuites><testsuite name="curvine-server::serving_gate_failover_test"'
+            ' tests="1" failures="1">\n'
+            '  <testcase name="abrupt_failover"'
+            ' classname="curvine-server::serving_gate_failover_test">\n'
+            '    <failure message="first">thread \'abrupt_failover\' (1) panicked'
+            ' at t.rs:1:1:\nstatus never succeeded\ndaemon 2 log tail:\n'
+            '2026/12/13 18:56:15.327 ERROR old daemon line</failure>\n'
+            '    <rerunFailure message="final">thread \'abrupt_failover\' (3)'
+            ' panicked at t.rs:258:9:\nthe failover never rejected a write\n'
+            'note: run with RUST_BACKTRACE=1\ndaemon 4 log tail:\n'
+            '2026/12/13 18:56:55.320 ERROR new daemon line</rerunFailure>\n'
+            '  </testcase>\n'
+            '</testsuite></testsuites>\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "junit.xml")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(junit)
+            bodies, failures = nextest_merge.junit_failures(path)
+        self.assertEqual(failures, 1)
+        self.assertIn("the failover never rejected a write", bodies["abrupt_failover"])
+        self.assertNotIn("status never succeeded", bodies["abrupt_failover"])
+        verdict = nextest_merge.classify(
+            dict(summary(1, 0, 1), test_cases=[{
+                "package": "curvine-server",
+                "test_file": "serving_gate_failover_test",
+                "test_case": "abrupt_failover",
+                "status": "FAILED",
+            }]),
+            {"known": 1, "new": 0},
+            1,
+            (bodies, failures),
+            "nextest:ci",
+        )
+        self.assertEqual(verdict["failed_cases"][0]["error"],
+                         "the failover never rejected a write")
+
 
 class CaseEvidenceTest(unittest.TestCase):
     def verdict(self, junit=True, suite_name="nextest:ci"):

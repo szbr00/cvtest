@@ -175,6 +175,16 @@ class KeyErrorTest(unittest.TestCase):
                "info_invalid) expected EINVAL: ENOTTY (25)")
         self.assertTrue(evidence.key_error(raw).startswith("TFAIL"))
 
+    def test_a_daemon_log_tail_never_becomes_the_reason(self):
+        raw = ("thread 'failover' (1) panicked at t.rs:258:9:\n"
+               "the failover never rejected a write\n"
+               "note: run with `RUST_BACKTRACE=1` environment variable\n"
+               "daemon 2 log tail:\n"
+               "2026/12/13 18:56:15.327 WARN fs_context.rs:499 client session "
+               "heartbeat: ERROR: failed to determine\n")
+        self.assertEqual(evidence.key_error(raw),
+                         "the failover never rejected a write")
+
 
 class ExclusionsTest(unittest.TestCase):
     def test_repo_exclusions_are_tag_sets(self):

@@ -66,6 +66,9 @@ HINT_RE = re.compile(
     r"TFAIL|TBROK|TWARN|TERR|panick|assert|fail|error|denied|refused|timeout|mismatch",
     re.IGNORECASE,
 )
+# A Rust test panic can append daemon log tails; their WARN/ERROR lines are
+# context, not the reason, and a timestamped line is unpublishable anyway.
+DAEMON_TAIL_RE = re.compile(r"^daemon\s+\d+\s+log tail:")
 MIN_KEY_ERROR = 8
 
 
@@ -107,6 +110,8 @@ def key_error(value, limit=80):
     """
     fallback = ""
     for raw in str(value or "").splitlines():
+        if DAEMON_TAIL_RE.match(raw.strip()):
+            break
         line = SOURCE_PATH_RE.sub(" ", METRIC_RE.sub(" ",
             PANIC_PREFIX_RE.sub(" ", LOCATION_RE.sub("", raw))))
         while True:

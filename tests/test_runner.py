@@ -698,7 +698,7 @@ class LtpEvidenceTest(unittest.TestCase):
                 "    +SCRATCH_MNT/orig1 SCRATCH_MNT/fsv1 differ: char 5177345, line 20560\n"
                 "generic/097         0s\n"
             )
-        failed_cases, classification = runner._xfstests_evidence(
+        failed_cases, classification, source_failed = runner._xfstests_evidence(
             path, "xfstests:generic")
         self.assertEqual([case["case"] for case in failed_cases],
                          ["generic/035", "generic/089", "generic/795"])
@@ -712,6 +712,22 @@ class LtpEvidenceTest(unittest.TestCase):
         # and the record keeps the safe generic signature.
         self.assertEqual(failed_cases[2]["error"], "output mismatch")
         self.assertEqual(classification, {"known": 1, "new": 0, "stale": 1})
+        # The log's distinct mismatch blocks are the log-side count the report
+        # reconciles against result.json (which also lists /abs/name).
+        self.assertEqual(source_failed, 3)
+
+    def test_xfstests_without_a_log_has_no_source_count(self):
+        suite_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, suite_dir, True)
+        path = os.path.join(suite_dir, "result.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"test_cases": [{"name": "generic/001", "status": "FAILED"}]},
+                      handle)
+        failed_cases, classification, source_failed = runner._xfstests_evidence(
+            path, "xfstests:generic")
+        self.assertEqual([case["case"] for case in failed_cases], ["generic/001"])
+        self.assertIsNone(classification)
+        self.assertIsNone(source_failed)
 
     def test_attribution_groups_every_case(self):
         suites = [{

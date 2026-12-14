@@ -304,13 +304,13 @@ XFSTESTS_LOG_LIMIT = 1024 * 1024
 
 
 def _xfstests_case_errors(json_path):
-    """Return {case: short error} from the suite log's mismatch blocks."""
+    """Return {case: short error} from the suite log, or None without a log."""
     log_path = os.path.join(os.path.dirname(os.path.abspath(json_path)), "run.log")
     try:
         with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
             lines = handle.readlines(XFSTESTS_LOG_LIMIT)
     except OSError:
-        return {}
+        return None
     first = {}
     current = None
     for line in lines:
@@ -333,22 +333,25 @@ def _xfstests_case_errors(json_path):
 
 
 def _xfstests_evidence(json_path, suite):
-    """Return failed-case records and in-result classification for xfstests.
+    """Return failed-case records, in-result classification and log-side count.
 
     xfstests writes every case status into result.json and keeps the
     known/new split inside the same file instead of a sibling baseline file.
     Without these records the public report can only count the failures. The
-    per-case error comes from the suite log, since result.json has no text.
+    per-case error comes from the suite log, since result.json has no text;
+    the distinct cases in its mismatch blocks are the log-side failure count
+    the report reconciles against result.json.
     """
     try:
         with open(json_path, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
     except (OSError, ValueError):
-        return [], None
+        return [], None, None
     if not isinstance(payload, dict):
-        return [], None
+        return [], None, None
 
-    errors = _xfstests_case_errors(json_path)
+    log_errors = _xfstests_case_errors(json_path)
+    errors = log_errors or {}
     group = "g-" + suite.replace(":", "-")
     failed_cases = []
     for case in payload.get("test_cases") or []:
@@ -376,7 +379,8 @@ def _xfstests_evidence(json_path, suite):
             for key, field in (("known", "known_cases"), ("new", "new_cases"),
                                ("stale", "stale_entries"))
         }
-    return failed_cases, classification
+    source_failed = None if log_errors is None else len(log_errors)
+    return failed_cases, classification, source_failed
 
 
 def _run_dir(runs_dir, instance_id, run_id=None):
@@ -555,11 +559,14 @@ def run(manifest_path, suite, cvtest_bin="cvtest", runs_dir=None, keep_cluster=F
                 entry["status"] = "passed"
                 known_failures_seen = True
         elif entry["tool"] == "xfstests":
-            failed_cases, classification = _xfstests_evidence(json_path, suite)
+            failed_cases, classification, source_failed = _xfstests_evidence(
+                json_path, suite)
             if failed_cases:
                 entry["failed_cases"] = failed_cases[:200]
             if classification is not None:
                 entry["classification"] = classification
+            if source_failed is not None:
+                counts["source_failed"] = source_failed
         suites.append(entry)
         if suite_status != "passed":
             status = "aborted" if suite_reason[0] == "suite_aborted" else "failed"
